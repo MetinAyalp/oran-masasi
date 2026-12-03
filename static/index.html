@@ -13,31 +13,41 @@
 </head>
 <body>
 <header class="top">
+  <button class="icon-btn" id="menuBtn" aria-label="Menü" title="Menü" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
   <div class="brand">
     <img class="logo" src="/static/logo.svg" alt="" width="32" height="32">
     <b>Oran Masası</b>
   </div>
-  <nav class="tabs" role="tablist" aria-label="Bölümler">
-    <button role="tab" data-tab="daily">Günün tahminleri</button>
-    <button role="tab" data-tab="matches" class="on">Maçlar</button>
-    <button role="tab" data-tab="value">Değerli oranlar</button>
-    <button role="tab" data-tab="builder">Tahmin oluştur</button>
-    <button role="tab" data-tab="history">Başarı</button>
-    <button role="tab" data-tab="criteria">Kriterler</button>
-    <button role="tab" data-tab="backtest">Geçmiş testi</button>
-    <button role="tab" data-tab="table">Puan durumu</button>
-  </nav>
+  <span class="crumb" id="pageTitle">Maçlar</span>
   <div class="top-right">
-    <div class="modesel" id="modeSel" role="group" aria-label="Veri modu"></div>
-    <div class="chips" id="chips"></div>
+    <button class="modechip" id="modeChip" title="Veri modu ve kalan istekler"></button>
     <button class="btn soft" id="slipBtn">Kupon <span class="count" id="slipCount">0</span></button>
-    <button class="icon-btn" id="themeBtn" aria-label="Koyu / açık mod" title="Koyu / açık mod">
-      <svg class="i-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
-      <svg class="i-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-    </button>
     <button class="icon-btn" id="setBtn" aria-label="Ayarlar" title="Ayarlar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
   </div>
 </header>
+
+<aside class="navdrawer" id="navDrawer" aria-label="Menü">
+  <div class="nd-head"><img class="logo" src="/static/logo.svg" alt="" width="30" height="30"><b>Oran Masası</b>
+    <button class="icon-btn close" id="navClose" aria-label="Menüyü kapat">✕</button></div>
+  <nav class="tabs" role="tablist" aria-label="Bölümler">
+    <button role="tab" data-tab="daily"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z"/></svg><span>Günün tahminleri</span></button>
+    <button role="tab" data-tab="matches" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5l3.4 2.5-1.3 4H9.9l-1.3-4z"/></svg><span>Maçlar</span></button>
+    <button role="tab" data-tab="value"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17l5-5 4 3 7-8"/><path d="M15 7h5v5"/></svg><span>Değerli oranlar</span></button>
+    <button role="tab" data-tab="builder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg><span>Tahmin oluştur</span></button>
+    <button role="tab" data-tab="history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>Başarı</span></button>
+    <button role="tab" data-tab="table"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg><span>Puan durumu</span></button>
+    <button role="tab" data-tab="criteria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Hesaplama kriterleri</span></button>
+    <button role="tab" data-tab="backtest"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/></svg><span>Geçmiş testi</span></button>
+  </nav>
+  <div class="nd-sec"><span class="nd-lab">Veri modu</span><div class="modesel" id="modeSel" role="group" aria-label="Veri modu"></div>
+    <p class="hint" id="modeHint"></p></div>
+  <div class="nd-sec"><span class="nd-lab">Kalan istek hakkı</span><div class="chips" id="chips"></div></div>
+  <div class="nd-sec nd-row"><span class="nd-lab">Görünüm</span><button class="icon-btn" id="themeBtn" aria-label="Koyu / açık mod" title="Koyu / açık mod">
+      <svg class="i-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      <svg class="i-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button></div>
+</aside>
+<div class="navscrim" id="navScrim"></div>
 
 <div class="shell">
   <aside class="side" id="side" aria-label="Ligler">

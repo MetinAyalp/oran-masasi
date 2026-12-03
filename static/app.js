@@ -139,6 +139,7 @@ function renderChips(q) {
     html = quotaPill('Oran API', 'Oran', q.odds, NaN, 'The Odds API: ücretsiz planda ayda 500 kredi, her ay yenilenir. Bir lig yüklemek bölge başına 2 kredi.')
       + quotaPill('API-Football', 'İst.', q.football, fl, 'API-Football: ücretsiz planda günde 100 istek, her gün yenilenir.');
   }
+  renderModeChip();
   $('#chips').innerHTML = `<button class="quota" id="quotaBtn" title="Kalan istek haklarını yenile (istek harcamaz)">${html}</button>`;
   $('#quotaHint').textContent = !s.has_key ? 'Demo modundasınız. Gerçek oranlar için Ayarlar\'dan API anahtarlarını girin.'
     : s.mode === 'demo' ? 'Demo modu: örnek veri, kredi harcanmaz.'
@@ -151,8 +152,20 @@ const MODE_INFO = {
   kayitli: 'Daha önce çekilmiş gerçek veri. Hiç kredi harcamaz; verisi olmayan ligi bir kez canlı çekebilirsiniz.',
   canli: 'Servisten güncel veri. Önbellek süresi dolunca kredi harcar.',
 };
+function renderModeChip() {
+  const q = S.quota || S.status?.quota || {}, m = S.mode || 'demo';
+  const lab = {demo: 'Demo', kayitli: 'Kayıtlı', canli: 'Canlı'}[m];
+  const parts = [`<i class="mdot m-${m}"></i><b>${lab}</b>`];
+  if (m !== 'demo' || S.status?.has_key) {
+    if (q.odds?.remaining != null) parts.push(`<span>Oran ${esc(q.odds.remaining)}</span>`);
+    if (q.football?.remaining != null) parts.push(`<span>İst. ${esc(q.football.remaining)}</span>`);
+  }
+  $('#modeChip').innerHTML = parts.join('');
+  const hint = $('#modeHint'); if (hint) hint.textContent = MODE_INFO[m] || '';
+}
 function renderMode() {
   S.mode = S.status?.mode || 'demo';
+  renderModeChip();
   $('#modeSel').innerHTML = [['demo', 'Demo'], ['kayitli', 'Kayıtlı'], ['canli', 'Canlı']].map(([k, l]) =>
     `<button data-mode="${k}" class="${S.mode === k ? 'on' : ''} m-${k}" title="${esc(MODE_INFO[k])}" aria-pressed="${S.mode === k}">${l}</button>`).join('');
 }
@@ -1035,8 +1048,12 @@ document.addEventListener('change', e => {
   else if (e.target.id === 'srcSel') { S.src = e.target.value; store.set('src', S.src); renderAll(); if (S.daily) runDaily(false); }
 });
 
+function openNav() { document.body.classList.add('nav-open'); $('#menuBtn').setAttribute('aria-expanded', 'true'); }
+function closeNav() { document.body.classList.remove('nav-open'); $('#menuBtn').setAttribute('aria-expanded', 'false'); }
 function switchTab(name) {
   $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  const tb = $(`.tabs button[data-tab="${name}"] span`); if (tb) $('#pageTitle').textContent = tb.textContent;
+  closeNav();
   $$('.tab').forEach(s => s.classList.toggle('on', s.id === 'tab-' + name));
   if (name === 'builder') runBuilder();
   if (name === 'history' && !S.hist) loadHistory(true);
@@ -1075,10 +1092,14 @@ $('#themeBtn').addEventListener('click', () => {
   toast(dark ? 'Açık mod' : 'Koyu mod');
   drawCurve();
 });
+$('#menuBtn').addEventListener('click', () => document.body.classList.contains('nav-open') ? closeNav() : openNav());
+$('#navClose').addEventListener('click', closeNav);
+$('#navScrim').addEventListener('click', closeNav);
+$('#modeChip').addEventListener('click', openNav);
 $('#slipBtn').addEventListener('click', () => { S.pmode = 'slip'; renderPanel(); openPanel(); });
 $('#slipClose').addEventListener('click', closePanel);
 $('#scrim').addEventListener('click', closePanel);
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePanel(); closeNav(); } });
 
 $('#setBtn').addEventListener('click', () => {
   const s = S.status || {}, f = $('#setForm');
