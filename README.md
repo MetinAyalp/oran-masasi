@@ -38,7 +38,10 @@ Anahtarları uygulamadaki **Ayarlar** penceresine girin. Anahtarlar bu klasörde
 
 ## Nasıl tahmin yapıyor?
 
-1. **Orandan olasılık:** Her bahis sitesinin oranlarından marj (kâr payı) ayıklanır. Sitelerin ortalaması "piyasa olasılığı" olur. Her seçim için en yüksek oran ve o oranı veren site gösterilir.
+1. **Orandan olasılık:** Her bahis sitesinin oranlarından kâr payı **Shin yöntemiyle** ayıklanır (siteler kâr payını en çok sürpriz seçeneklere yüklediği için bu yöntem orantılı yöntemden daha doğrudur). Sitelerin ortalaması "piyasa olasılığı" olur; Pinnacle 4 kat, Betfair/Matchbook/Smarkets 2 kat ağır sayılır. Her seçim için en yüksek oran ve o oranı veren site gösterilir.
+   - **Bu sezonun sonuçları (ESPN):** Ücretsiz API-Football planı güncel sezonu vermediği için son bir yılın maç sonuçları ESPN'in herkese açık skor verisinden alınır (anahtar gerekmez, kredi harcamaz, `cache/espn/` altında saklanır). Puan durumu, form ve **Dixon-Coles** gol modeli bu sonuçlarla canlı maçlarda da çalışır. ESPN'e ulaşılamazsa eski yönteme dönülür.
+   - **Lig ayarlarını otomatik öğren (Kriterler):** Her lig için son bir yılın sonuçlarıyla ileriye dönük test yapılır; eski maçların ağırlığı, form ve puan durumu etkisi o ligde en iyi sonucu veren değerlere ayarlanır (`data/lig_ayarlari.json`).
+   - **Yalnızca emin olunanlar (Günün tahminleri):** Yalnızca istatistik modeli olan maçlar seçilir; güvenli ve orta seviyede model ile piyasanın aynı seçimi ayrı ayrı yeterince olası bulması gerekir.
 2. **İstatistik modeli (Poisson):** Takımların ev ve deplasman gol ortalamaları lig ortalamasıyla karşılaştırılır, hücum ve savunma gücü bulunur. Bu güçlerden iki takımın gol beklentisi ve her skorun olasılığı hesaplanır. Maç sonucu, alt/üst, karşılıklı gol ve çifte şans olasılıkları bu skor tablosundan çıkar. Az maç oynamış takımlar lig ortalamasına doğru çekilir.
 3. **Birleşik olasılık:** Üst taraftaki "Piyasa ağırlığı" kaydırıcısıyla iki kaynağın payını siz belirlersiniz (varsayılan %60 piyasa, %40 model).
 4. **Değer:** En iyi oran × birleşik olasılık − 1. Pozitifse oran, hesaplanan olasılığa göre yüksek demektir. ¼ Kelly sütunu kasanın yüzde kaçının yatırılabileceğine dair temkinli bir öneridir.

@@ -9,13 +9,46 @@ MAX_GOALS = 10
 
 
 # ---------------------------------------------------------------- oranlar
-def fair_probs(prices: list[float]) -> list[float]:
-    """Bahis sitesinin marjını orantılı yöntemle ayıklar."""
+def fair_probs(prices: list[float], method: str = "shin") -> list[float]:
+    """Bahis sitesinin kâr payını ayıklar.
+
+    shin: Shin yöntemi. Siteler kâr payını en çok sürpriz (yüksek oranlı) seçeneklere yükler;
+    bu yöntem bunu hesaba katar, favorinin olasılığını orantılı yönteme göre biraz yükseltir.
+    oran: klasik orantılı yöntem.
+    """
     inv = [1.0 / p for p in prices if p and p > 1.0]
     if len(inv) != len(prices):
         return []
     s = sum(inv)
-    return [x / s for x in inv]
+    if method != "shin" or s <= 1.0:
+        return [x / s for x in inv]
+
+    def probs(z):
+        return [(math.sqrt(z * z + 4 * (1 - z) * q * q / s) - z) / (2 * (1 - z)) for q in inv]
+    lo, hi = 0.0, 0.5
+    for _ in range(60):  # toplam olasılık 1 olacak şekilde z (içeriden bilgi payı) aranır
+        z = (lo + hi) / 2
+        if sum(probs(z)) > 1:
+            lo = z
+        else:
+            hi = z
+    p = probs((lo + hi) / 2)
+    t = sum(p)
+    return [x / t for x in p]
+
+
+# keskin (kâr payı düşük, profesyonel oyuncuların fiyatladığı) siteler ortalamada daha ağır sayılır
+SHARP = {"pinnacle": 4.0, "betfair": 2.0, "betfair exchange": 2.0, "matchbook": 2.0, "smarkets": 2.0}
+
+
+def book_weight(name: str) -> float:
+    n = (name or "").lower()
+    return next((w for k, w in SHARP.items() if n.startswith(k)), 1.0)
+
+
+def _wmean(pairs):
+    tw = sum(w for _, w in pairs)
+    return sum(v * w for v, w in pairs) / tw
 
 
 def margin(prices: list[float]) -> float:
@@ -52,7 +85,7 @@ def market_summary(event: dict) -> dict:
                 if pr:
                     fp = fair_probs(pr)
                     if fp:
-                        h2h_fair.append(fp)
+                        h2h_fair.append((fp, book_weight(row["bookmaker"])))
                         row["h2h"] = pr
                         row["margin"] = round(margin(pr) * 100, 2)
                         for i, p in enumerate(pr):
@@ -68,7 +101,8 @@ def market_summary(event: dict) -> dict:
     res: dict = {"bookmakers": h2h_rows, "count": len(h2h_rows)}
     if h2h_fair:
         res["h2h"] = {
-            "fair": [mean(x[i] for x in h2h_fair) for i in range(3)],
+            "fair": [_wmean([(x[i], w) for x, w in h2h_fair]) for i in range(3)],
+            "sharp": next((r["bookmaker"] for r in h2h_rows if r.get("h2h") and book_weight(r["bookmaker"]) > 1), None),
             "best": best,
             "avg_margin": round(mean(r["margin"] for r in h2h_rows if r.get("margin") is not None), 2),
         }
@@ -76,7 +110,7 @@ def market_summary(event: dict) -> dict:
         # en çok sitenin verdiği çizgi; eşitlikte 2.5'e en yakın olan
         line = max(tot_rows, key=lambda p: (len(tot_rows[p]), -abs(p - 2.5)))
         rows = tot_rows[line]
-        fair_over = mean(fair_probs([o, u])[0] for o, u, _ in rows)
+        fair_over = _wmean([(fair_probs([o, u])[0], book_weight(b)) for o, u, b in rows])
         bo = max(rows, key=lambda r: r[0])
         bu = max(rows, key=lambda r: r[1])
         res["totals"] = {
@@ -227,7 +261,7 @@ def injury_weight(items: list[dict]) -> float:
     return sum(1.0 if (i.get("type") or "").startswith("Missing") else 0.5 for i in items)
 
 
-DEFAULT_CRIT = {"goals": True, "table": True, "form": True, "injuries": False, "fs": 1.0, "ts": 1.0, "is": 1.0}
+DEFAULT_CRIT = {"goals": True, "table": True, "form": True, "injuries": False, "auto": True, "fs": 1.0, "ts": 1.0, "is": 1.0}
 CRIT_NAMES = {"goals": "sezon gol ortalamaları", "table": "puan durumu", "form": "son 5 maç formu", "injuries": "sakatlık ve cezalar"}
 
 
@@ -271,7 +305,9 @@ def explain(home, away, mkt, st_h, st_a, prof, inj_h, inj_a, lh, la, source, not
     out = []
     if "h2h" in mkt:
         f = mkt["h2h"]["fair"]
-        out.append({"k": "Piyasa", "t": f"{mkt['count']} bahis sitesinin kâr payı ayıklanmış ortalaması: "
+        sharp = mkt["h2h"].get("sharp")
+        out.append({"k": "Piyasa", "t": f"{mkt['count']} bahis sitesinin kâr payı (Shin yöntemiyle) ayıklanmış ortalaması"
+                                         f"{f', {sharp} daha ağır sayıldı' if sharp else ''}: "
                                          f"ev {_pct(f[0])}, beraberlik {_pct(f[1])}, deplasman {_pct(f[2])}."})
     if st_h and st_a and prof:
         hh, aa = st_h["home"], st_a["away"]
@@ -291,6 +327,9 @@ def explain(home, away, mkt, st_h, st_a, prof, inj_h, inj_a, lh, la, source, not
             tr = str.maketrans("WDL", "GBM")
             out.append({"k": "Form", "t": f"Son 5 maç: {home} {st_h['form'][-5:].translate(tr)}, "
                                           f"{away} {st_a['form'][-5:].translate(tr)} (G galibiyet, B beraberlik, M mağlubiyet)."})
+    if source == "dixon-coles" and crit["goals"]:
+        out.append({"k": "Dixon-Coles", "t": f"Son bir yılın maçlarından (yeniler daha ağır) hesaplanan hücum-savunma güçlerine göre "
+                                             f"beklenen gol: {home} {lh:.2f}, {away} {la:.2f}."})
     if not crit["injuries"]:
         pass
     elif inj_h is None or inj_a is None:
@@ -384,6 +423,7 @@ def analyse(event: dict, standings: dict[str, dict] | None, prof: dict | None,
     final["btts"] = pm["btts"]
 
     picks = build_picks(mkt, final, line, pm)
+    _annotate(picks, mkt, pm, source, line)
     value = [p for p in picks if p["edge"] is not None and p["edge"] > 0]
     top = max(value, key=lambda p: p["edge"]) if value else max(picks, key=lambda p: p["prob"])
 
@@ -445,6 +485,30 @@ def build_picks(mkt: dict, final: dict, line: float, pm: dict | None = None) -> 
     return picks
 
 
+def _annotate(picks, mkt, pm, source, line):
+    """Her seçime modelin ve piyasanın ayrı ayrı verdiği olasılığı ekler (uyum kontrolü için)."""
+    mk = mkt.get("h2h", {}).get("fair")
+    tf = mkt.get("totals", {}).get("fair")
+    for p in picks:
+        p["source"] = source
+        model = market = None
+        c = p["code"]
+        if p["market"] == "1X2":
+            i = "1X2".index(c)
+            model, market = pm["h2h"][i], mk[i] if mk else None
+        elif p["market"] == "Çifte şans":
+            idx = {"1X": (0, 1), "X2": (1, 2), "12": (0, 2)}[c]
+            model = sum(pm["h2h"][i] for i in idx)
+            market = sum(mk[i] for i in idx) if mk else None
+        elif p["market"] == "Alt/Üst" and mkt.get("totals", {}).get("line") == line:
+            over = c.startswith("Ü")
+            model = pm["over"] if over else 1 - pm["over"]
+            market = (tf[0] if over else tf[1]) if tf else None
+        p["model_p"], p["market_p"] = model, market
+        p["agree"] = (source != "oran" and model is not None and market is not None
+                      and abs(model - market) <= 0.10)
+
+
 def most_common(xs):
     return Counter(xs).most_common(1)[0][0] if xs else None
 
@@ -459,8 +523,13 @@ TIERS = [
 DAILY_MARKETS = {"1X2", "Alt/Üst", "KG", "Çifte şans", "İlk yarı"}
 
 
-def daily_picks(rows: list[tuple[dict, dict]], per_tier: int = 5, require_price: bool = True) -> dict:
-    """rows: (lig bilgisi, analiz edilmiş maç). Her seviyeden en iyi seçimleri döndürür."""
+def daily_picks(rows: list[tuple[dict, dict]], per_tier: int = 5, require_price: bool = True,
+                strict: bool = False) -> dict:
+    """rows: (lig bilgisi, analiz edilmiş maç). Her seviyeden en iyi seçimleri döndürür.
+
+    strict: yalnızca istatistik modeli olan maçlar; güvenli ve orta seviyede ayrıca model ile
+    piyasanın ikisi de seçimi ayrı ayrı yeterince olası bulmalı (iki bağımsız kaynak uyuşmalı).
+    """
     used, out = set(), {}
     for name, desc, (lo, hi), pmin, emin, sort in TIERS:
         cands = []
@@ -477,6 +546,12 @@ def daily_picks(rows: list[tuple[dict, dict]], per_tier: int = 5, require_price:
                     continue  # değer ancak gerçek oranla ölçülür
                 if p["edge"] is not None and p["edge"] < emin:
                     continue
+                if strict:
+                    if p.get("source", "oran") == "oran":
+                        continue
+                    if name != "yüksek" and p.get("model_p") is not None and p.get("market_p") is not None \
+                            and (not p["agree"] or min(p["model_p"], p["market_p"]) < pmin - 0.03):
+                        continue
                 score = p["prob"] if sort == "prob" else (p["edge"] if p["edge"] is not None else p["prob"] - 0.6)
                 cands.append((score, lg, m, p))
         cands.sort(key=lambda x: -x[0])

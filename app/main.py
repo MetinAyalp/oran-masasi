@@ -149,6 +149,36 @@ def _injuries(key: str, info: dict, events: list, season):
     return lookup, None
 
 
+_DC_CACHE: dict = {}
+
+
+def _season_data(key: str, refresh: bool, xi: float | None = None):
+    """ESPN'den bu sezonun sonuçları: (puan tablosu, Dixon-Coles modeli, sezon, not)."""
+    from . import backtest, dc as dcm, espn
+    if services.demo_mode() or key not in espn.SLUGS:
+        return None, None, None, None
+    try:
+        r = espn.results(key, refresh)
+    except espn.EspnError as e:
+        return None, None, None, f"Bu sezonun sonuçları alınamadı ({e})"
+    if not r or not r["matches"]:
+        return None, None, None, None
+    ss = r["season_start"] or ""
+    rows: dict = {}
+    for m in r["matches"]:
+        if m["date"].strftime("%Y-%m-%d") >= ss:
+            backtest._add(rows, m)
+    table = sorted(backtest._ranked(rows).values(), key=lambda t: t["rank"])
+    xi = dcm.XI if xi is None else xi
+    ck = (key, r["fetched"], len(r["matches"]), xi)
+    if ck not in _DC_CACHE:
+        if len(_DC_CACHE) > 60:
+            _DC_CACHE.clear()
+        _DC_CACHE[ck] = dcm.fit(r["matches"], datetime.now(timezone.utc).replace(tzinfo=None), xi=xi)
+    season = ss[:4] or None
+    return table if sum(t["all"]["played"] for t in table) >= 20 else None, _DC_CACHE[ck], season, None
+
+
 def analyse_league(key: str, refresh: bool = False, weight: float = 0.6, events=None, crit=None) -> dict:
     crit = crit or make_crit()
     s = settings()
@@ -175,7 +205,21 @@ def analyse_league(key: str, refresh: bool = False, weight: float = 0.6, events=
         hidden = sum(1 for e in events if e["commence_time"] < now_iso)
         events = [e for e in events if e["commence_time"] >= now_iso]
     info = describe(key, title)
-    st, season, warning = _standings(key, info, refresh)
+    tuning = None
+    if crit.get("auto") and not services.demo_mode():
+        from . import tune
+        tuning = tune.get(key)
+    if tuning:   # bu lig için geçmiş testle öğrenilmiş ayarlar
+        crit = {**crit, "fs": tuning["fs"], "ts": tuning["ts"],
+                "form": crit["form"] and tuning["fs"] > 0, "table": crit["table"] and tuning["ts"] > 0}
+    e_table, dcfit, e_season, e_note = _season_data(key, refresh, tuning["xi"] if tuning else None) if events is None or not services.demo_mode() \
+        else (None, None, None, None)
+    if e_table:   # ESPN tablosu varsa API-Football isteği hiç atılmaz
+        st, season, warning = e_table, e_season, None
+    else:
+        st, season, warning = _standings(key, info, refresh)
+        if e_note and st == []:
+            warning = f"{e_note}; {warning}" if warning else e_note
     if hidden and not warning:
         warning = f"Kayıtlı veride {hidden} maç başladığı için gizlendi. Güncel maçlar için ligi bir kez canlı güncelleyin."
     prof = league_profile(st) if st else None
@@ -184,7 +228,18 @@ def analyse_league(key: str, refresh: bool = False, weight: float = 0.6, events=
     inj, inj_note = _injuries(key, info, events, season) if crit["injuries"] else (None, None)
     if inj_note and not warning:
         warning = inj_note
-    matches = [analyse(e, {"ok": True} if st else None, prof, matcher, weight, inj, crit) for e in events]
+    def dc_for(e):
+        if not (dcfit and matcher):
+            return None
+        h, a = matcher(e["home_team"]), matcher(e["away_team"])
+        if not (h and a):
+            return None
+        hn, an = h["team"]["name"], a["team"]["name"]
+        if not (dcfit.known(hn) and dcfit.known(an)):
+            return None
+        lh, la = dcfit.lambdas(hn, an)
+        return lh, la, dcfit.rho
+    matches = [analyse(e, {"ok": True} if st else None, prof, matcher, weight, inj, crit, dc=dc_for(e)) for e in events]
     unmatched = sum(1 for m in matches if m.get("poisson", {}).get("source") == "oran") if st else 0
     if st and unmatched:
         warning = f"{unmatched} maçta takım adı puan tablosuyla eşleşmedi; bu maçlarda oran modeli kullanıldı."
@@ -195,22 +250,26 @@ def analyse_league(key: str, refresh: bool = False, weight: float = 0.6, events=
                        "gf": t["all"]["goals"]["for"], "ga": t["all"]["goals"]["against"],
                        "points": t.get("points"), "form": t.get("form")} for t in st],
         "quota": QUOTA, "criteria": crit, "mode": services.data_mode(), "offline": services.offline(),
+        "stats_source": "espn" if e_table else ("api-football" if st and not services.demo_mode() else
+                                                 ("demo" if st else None)),
+        "tuning": tuning,
+        "dc_matches": sum(1 for m in matches if m.get("poisson", {}).get("source") == "dixon-coles"),
     }
 
 
 def _crit(goals: bool = True, table: bool = True, form: bool = True, injuries: bool = False,
-          fs: float = 1.0, ts: float = 1.0, inj_s: float = 1.0):
-    return make_crit(goals=goals, table=table, form=form, injuries=injuries, fs=fs, ts=ts, **{"is": inj_s})
+          fs: float = 1.0, ts: float = 1.0, inj_s: float = 1.0, auto: bool = True):
+    return make_crit(goals=goals, table=table, form=form, injuries=injuries, fs=fs, ts=ts, auto=auto, **{"is": inj_s})
 
 
 @app.get("/api/league/{key}")
 def league(key: str, refresh: bool = False, weight: float = 0.6, goals: bool = True, table: bool = True,
            form: bool = True, injuries: bool = False, fs: float = 1.0, ts: float = 1.0, inj_s: float = 1.0,
-           live: bool = False):
+           live: bool = False, auto: bool = True):
     """live=true: kayıtlı modda bu lig için bir kez servisten güncel veri çeker (kredi harcar)."""
     tok = services.ALLOW_LIVE.set(live)
     try:
-        return analyse_league(key, refresh or live, weight, crit=_crit(goals, table, form, injuries, fs, ts, inj_s))
+        return analyse_league(key, refresh or live, weight, crit=_crit(goals, table, form, injuries, fs, ts, inj_s, auto))
     finally:
         services.ALLOW_LIVE.reset(tok)
 
@@ -230,8 +289,8 @@ def _record_items(items, source):
 @app.get("/api/daily")
 def daily(keys: str, weight: float = 0.6, hours: int = 24, record: bool = True, foreign: bool = True,
           goals: bool = True, table: bool = True, form: bool = True, injuries: bool = False,
-          fs: float = 1.0, ts: float = 1.0, inj_s: float = 1.0):
-    crit = _crit(goals, table, form, injuries, fs, ts, inj_s)
+          fs: float = 1.0, ts: float = 1.0, inj_s: float = 1.0, auto: bool = True, strict: bool = False):
+    crit = _crit(goals, table, form, injuries, fs, ts, inj_s, auto)
     store.use(services.demo_mode())
     now, rows, errors = _now(), [], []
     for key in [k for k in keys.split(",") if k][:40]:
@@ -253,11 +312,11 @@ def daily(keys: str, weight: float = 0.6, hours: int = 24, record: bool = True, 
         for _, m in sel:
             for p in m.get("picks", []):
                 p.update(price=None, edge=None, bookmaker=None, kelly=0.0)
-    tiers = daily_picks(sel, require_price=foreign)
+    tiers = daily_picks(sel, require_price=foreign, strict=strict)
     saved = 0
     if record:
         saved = store.add(_record_items([it for t in tiers.values() for it in t["items"]], "günün"))
-    return {"tiers": tiers, "window_hours": window, "matches": len(sel), "saved": saved, "errors": errors}
+    return {"tiers": tiers, "strict": strict, "window_hours": window, "matches": len(sel), "saved": saved, "errors": errors}
 
 
 # ---------------------------------------------------------------- kayıt ve sonuç takibi
@@ -582,6 +641,30 @@ async def no_cache(request, call_next):
 
 
 # ---------------------------------------------------------------- geriye dönük test
+@app.get("/api/tune")
+def tune_list():
+    from . import tune
+    return {"saved": tune.load()}
+
+
+@app.post("/api/tune")
+def tune_run(keys: str, refresh: bool = False):
+    """Seçilen ligler için ayarları ESPN sonuçlarıyla öğrenir (kredi harcamaz)."""
+    from . import espn, tune
+    if services.demo_mode():
+        raise HTTPException(400, "Otomatik ayar gerçek sonuçlarla çalışır; demo modundan çıkın.")
+    out = {}
+    for key in [k for k in keys.split(",") if k][:20]:
+        if key not in espn.SLUGS:
+            out[key] = {"error": "Bu lig için sonuç kaynağı yok"}
+            continue
+        try:
+            out[key] = tune.tune_league(key, refresh)
+        except (ValueError, espn.EspnError) as e:
+            out[key] = {"error": str(e)}
+    return {"results": out}
+
+
 @app.get("/api/backtest/options")
 def backtest_options():
     from . import backtest

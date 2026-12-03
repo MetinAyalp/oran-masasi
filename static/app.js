@@ -12,7 +12,7 @@ const store = {
 
 const S = {
   leagues: [], loaded: new Map(), order: [], open: new Set(), tableKey: null,
-  crit: Object.assign({market: true, goals: true, table: true, form: true, injuries: false, fs: 1, ts: 1, is: 1}, store.get('crit2', {})),
+  crit: Object.assign({market: true, goals: true, table: true, form: true, injuries: false, auto: true, fs: 1, ts: 1, is: 1}, store.get('crit2', {})),
   my: store.get('myOdds', {}), src: store.get('src', 'yabanci'),
   extra: new Map(), daily: null, hist: null, seenValue: new Set(store.get('seen', [])),
   w: store.get('w', 0.6), favs: new Set(store.get('favs', [])), coupons: [], csum: null, cid: store.get('cid', null), openCp: new Set(),
@@ -291,7 +291,7 @@ function detail(L, m, c) {
     <div class="psec">
       <h3>Olasılıklar ve değer</h3>
       <div class="scroll"><table class="ptab"><thead><tr><th>Seçim</th><th>Olasılık</th><th>Adil</th><th>Yabancı</th><th>iddaa</th><th>Değer</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-      <p class="hint">${pm.source !== 'oran' ? `Birleşik olasılık = %${Math.round(c.we * 100)} piyasa + %${Math.round((1 - c.we) * 100)} Poisson modeli (ev/deplasman gol ortalamaları).` : 'Bu maç için takım istatistiği yok; model, oranlarla örtüşen gol beklentisinden türetildi.'} Değer = oran × olasılık − 1. iddaa oranını yazarsanız değer o orana göre hesaplanır.${S.src === 'iddaa' ? ' iddaa modundasınız: yabancı oranlar değer hesabında kullanılmıyor.' : ''}</p>
+      <p class="hint">${pm.source !== 'oran' ? `Birleşik olasılık = %${Math.round(c.we * 100)} piyasa + %${Math.round((1 - c.we) * 100)} ${pm.source === 'dixon-coles' ? 'Dixon-Coles modeli (son bir yılın sonuçları, yeni maçlar daha ağır).' : 'Poisson modeli (ev/deplasman gol ortalamaları).'}` : 'Bu maç için takım istatistiği yok; model, oranlarla örtüşen gol beklentisinden türetildi.'} Değer = oran × olasılık − 1. iddaa oranını yazarsanız değer o orana göre hesaplanır.${S.src === 'iddaa' ? ' iddaa modundasınız: yabancı oranlar değer hesabında kullanılmıyor.' : ''}</p>
     </div><div class="psec">
       <h3>Bahis siteleri (${mk.count})</h3>
       <div class="scroll"><table><thead><tr><th>Site</th><th>1</th><th>X</th><th>2</th><th>Marj</th><th>${esc(m.line)} Ü / A</th></tr></thead><tbody>${books || '<tr><td colspan="6" class="muted">Oran yok</td></tr>'}</tbody></table></div>
@@ -363,11 +363,12 @@ const CRITS = [
   {k: 'goals', t: 'Sezon gol ortalamaları', d: 'Ev sahibinin evde, deplasman takımının deplasmanda maç başına attığı ve yediği goller, lig ortalamasıyla karşılaştırılır. Kapalıysa gol beklentisi oranlardan türetilir.', cost: 'Ek istek yok'},
   {k: 'table', t: 'Puan durumu', d: 'Maç başına alınan puan farkı. Puanı yüksek takımın gol beklentisi artar.', cost: 'Ek istek yok', s: 'ts'},
   {k: 'form', t: 'Form (son 5 maç)', d: 'Son 5 maçta alınan puanlar. İyi formdaki takımın gol beklentisi artar, kötü formdakinin azalır.', cost: 'Ek istek yok', s: 'fs'},
+  {k: 'auto', t: 'Lig ayarlarını otomatik öğren', d: 'Her lig için son bir yılın sonuçlarıyla ileriye dönük test yapılır; eski maçların ağırlığı, form ve puan durumu etkisi o ligde en iyi sonucu veren değerlere ayarlanır. Ayarı olan ligde yukarıdaki form ve puan durumu etkileri yerine öğrenilen değerler kullanılır.', cost: 'Ek istek yok', tune: true},
   {k: 'injuries', t: 'Sakatlık ve cezalar', d: 'Oynamayacak ve şüpheli oyuncular. Oyuncunun önemi dikkate alınmaz; her eksik oyuncu hücumu yaklaşık %2,5 zayıflatır.', cost: 'Lig başına günde en fazla 2 API-Football isteği', paid: true, s: 'is'},
 ];
 function critQS() {
   const c = S.crit;
-  return new URLSearchParams({goals: c.goals, table: c.table, form: c.form, injuries: c.injuries, fs: c.fs, ts: c.ts, inj_s: c.is, weight: effW()}).toString();
+  return new URLSearchParams({goals: c.goals, table: c.table, form: c.form, injuries: c.injuries, fs: c.fs, ts: c.ts, inj_s: c.is, auto: c.auto !== false, weight: effW()}).toString();
 }
 function effW() { return S.crit.market ? S.w : 0; }
 function renderCritSum() {
@@ -389,11 +390,40 @@ function renderCrit() {
         <span class="hint">Kalan %${100 - Math.round(S.w * 100)} istatistik modeline gider.</span></label>` : ''}
       ${x.s ? `<label class="tool ${c[x.k] ? '' : 'dis'}">Etkisi <span class="range"><input type="range" min="0" max="200" step="25" data-crits="${x.s}" value="${Math.round(c[x.s] * 100)}"><output>%${Math.round(c[x.s] * 100)}</output></span>
         <span class="hint">%100 önerilen etki, %200 iki katı.</span></label>` : ''}
+      ${x.tune ? `<div class="tool ${c.auto ? '' : 'dis'}"><div class="bar"><button class="btn soft" id="tuneRun" type="button">Yüklü ligleri şimdi ayarla</button>
+        <span class="hint" id="tuneNote">İlk seferde lig başına 10-30 saniye sürebilir.</span></div><div id="tuneBox"></div></div>` : ''}
     </div></div>`).join('');
+  renderTune();
   const ok = c.market || c.goals;
   $('#critNote').textContent = ok ? (c.injuries ? 'Sakatlık açık: lig başına günde en fazla 2 API-Football isteği harcanır.' : 'Seçili kriterler fazladan API isteği harcamaz.')
     : 'Piyasa ya da sezon gol ortalamalarından en az biri açık olmalı.';
   $('#critApply').disabled = !ok;
+}
+function renderTune() {
+  const box = $('#tuneBox'); if (!box) return;
+  const saved = S.tuning || {}, keys = Object.keys(saved);
+  if (!keys.length) { box.innerHTML = '<p class="hint">Henüz ayarlanmış lig yok.</p>'; return; }
+  const name = k => S.leagues?.find(l => l.key === k)?.name || k;
+  const p = v => v == null ? '–' : '%' + (v * 100).toFixed(1);
+  box.innerHTML = `<table class="tbl tune"><thead><tr><th>Lig</th><th>Maç</th><th>Eski maç ağırlığı</th><th>Form</th><th>Puan d.</th><th>MS isabet</th><th>2.5 isabet</th></tr></thead><tbody>
+    ${keys.map(k => { const t = saved[k], d = t.default || {};
+      const half = t.xi > 0 ? `${Math.round(Math.log(2) / t.xi / 30)} ayda yarıya` : 'hepsi eşit';
+      return `<tr><td>${esc(name(k))}</td><td>${t.n}</td><td>${half}</td><td>%${Math.round(t.fs * 100)}</td><td>%${Math.round(t.ts * 100)}</td>
+        <td>${p(t.best.acc)} <span class="muted">(önce ${p(d.acc)})</span></td><td>${p(t.best.acc_ou)} <span class="muted">(önce ${p(d.acc_ou)})</span></td></tr>`; }).join('')}
+  </tbody></table>`;
+}
+async function loadTune() { try { S.tuning = (await api('/api/tune')).saved; } catch { S.tuning = {}; } renderTune(); }
+async function runTune() {
+  const keys = [...S.order];
+  if (!keys.length) { toast('Önce Maçlar bölümünde lig yükleyin', null, 'err'); return; }
+  const btn = $('#tuneRun'); btn.disabled = true; $('#tuneNote').textContent = 'Ayarlanıyor…';
+  try {
+    const r = await api(`/api/tune?keys=${encodeURIComponent(keys.join(','))}`, {method: 'POST'});
+    const errs = Object.entries(r.results).filter(([, v]) => v.error || !v.enough);
+    await loadTune();
+    $('#tuneNote').textContent = errs.length ? errs.map(([k, v]) => `${S.leagues?.find(l => l.key === k)?.name || k}: ${v.error || 'yeterli maç yok'}`).join(' · ') : 'Bitti. Tahminleri yenilemek için "Uygula"ya basın.';
+  } catch (e) { $('#tuneNote').textContent = e.message; }
+  btn.disabled = false;
 }
 async function applyCrit() {
   store.set('crit2', S.crit); store.set('w', S.w);
@@ -434,7 +464,7 @@ function renderMatches() {
   }
   el.innerHTML = (S.focus && S.loaded.has(S.focus) ? [S.focus] : S.order).map(k => {
     const L = S.loaded.get(k), lg = L.league || {};
-    const head = `<div class="lhead"><h2>${esc(lg.name)}</h2><span class="meta">${esc(lg.country)}${L.season && L.season !== 'demo' ? ' · ' + esc(L.season) + ' sezonu' : ''}${L.fetched ? (L.offline ? ' · kayıtlı veri, ' : ' · oranlar ') + ago(L.fetched) : ''}${L.matches ? ' · ' + L.matches.length + ' maç' : ''}</span>
+    const head = `<div class="lhead"><h2>${esc(lg.name)}</h2><span class="meta">${esc(lg.country)}${L.season && L.season !== 'demo' ? ' · ' + esc(L.season) + ' sezonu' : ''}${L.fetched ? (L.offline ? ' · kayıtlı veri, ' : ' · oranlar ') + ago(L.fetched) : ''}${L.matches ? ' · ' + L.matches.length + ' maç' : ''}${L.stats_source === 'espn' ? ' · sonuçlar: ESPN' + (L.dc_matches ? ', ' + L.dc_matches + ' maçta Dixon-Coles' : '') : ''}${L.tuning ? ' · lig ayarı öğrenildi' : ''}</span>
       <button class="btn small ghost" data-refresh="${esc(k)}" title="${S.mode === 'kayitli' ? 'Bu ligi bir kez canlı çeker (kredi harcar)' : 'Önbelleği atlar (kredi harcar)'}">${S.mode === 'kayitli' ? 'Canlı güncelle' : 'Yenile'}</button><button class="btn small ghost" data-unload="${esc(k)}">Kaldır</button></div>`;
     if (L.loading) return `<section class="league card">${head}<p class="muted pad"><span class="spin"></span>Oranlar ve istatistikler yükleniyor…</p></section>`;
     if (L.error) return `<section class="league card">${head}<p class="warn ${L.nosnap ? '' : 'err'}">${esc(L.error)}</p>${L.nosnap ? `<div class="pad"><button class="btn" data-live="${esc(k)}">Bir kez canlı çek (≈${credits()} kredi)</button></div>` : ''}</section>`;
@@ -671,8 +701,9 @@ async function runDaily(favs) {
   if (!keys.length) { el.innerHTML = '<div class="empty card"><b>Önce lig yükleyin</b>Günün tahminleri yüklü liglerdeki maçlardan seçilir.</div>'; return; }
   el.innerHTML = '<p class="muted"><span class="spin"></span>Tahminler hazırlanıyor…</p>';
   const rec = $('#dailyRecord').checked; store.set('dailyRecord', rec);
+  const strict = $('#dailyStrict').checked; store.set('dailyStrict', strict);
   try {
-    S.daily = await api(`/api/daily?keys=${encodeURIComponent(keys.join(','))}&weight=${effW()}&record=${rec}&foreign=${S.src !== 'iddaa'}&${critQS()}`);
+    S.daily = await api(`/api/daily?keys=${encodeURIComponent(keys.join(','))}&weight=${effW()}&record=${rec}&foreign=${S.src !== 'iddaa'}&strict=${strict}&${critQS()}`);
     renderDaily();
     if (S.daily.saved) { toast(`${S.daily.saved} yeni tahmin başarı takibine kaydedildi`); S.hist = null; }
   } catch (e) { el.innerHTML = `<p class="warn err">${esc(e.message)}</p>`; }
@@ -680,13 +711,13 @@ async function runDaily(favs) {
 function renderDaily() {
   const d = S.daily, el = $('#dailyOut'); if (!d) return;
   const tiers = Object.entries(d.tiers);
-  el.innerHTML = `<p class="hint">Önümüzdeki ${d.window_hours} saatteki ${d.matches} maçtan seçildi. Her maçtan en fazla bir seçim alınır.${d.errors.length ? ' Yüklenemeyen: ' + esc(d.errors.join('; ')) : ''}</p>
+  el.innerHTML = `<p class="hint">Önümüzdeki ${d.window_hours} saatteki ${d.matches} maçtan seçildi. Her maçtan en fazla bir seçim alınır.${d.strict ? ' Yalnızca emin olunanlar: model ile piyasanın uyuştuğu seçimler.' : ''}${d.errors.length ? ' Yüklenemeyen: ' + esc(d.errors.join('; ')) : ''}</p>
   <div class="tiers">${tiers.map(([k, t], i) => `<section class="tier t-${esc(k)}"><header><h3>${esc(TIER_NAMES[k] || k)}</h3><span>${esc(t.desc)} · oran ${t.range[0].toFixed(2)}–${t.range[1].toFixed(2)}</span></header>
     ${t.items.length ? t.items.map((it, j) => { const p = it.pick, [hm, day] = fmtTime(it.match.time); return `<article class="tip">
       <div class="tm">${esc(day)} ${esc(hm)} · ${esc(it.league.name)}</div>
       <div class="mt">${esc(it.match.home)} – ${esc(it.match.away)}</div>
       <div class="pk"><b>${esc(p.label)}</b><span class="od">${odd(p.price || p.fair)}${p.price ? '' : '<small> adil</small>'}</span></div>
-      <div class="meta"><span>Olasılık ${pct(p.prob)}</span>${p.edge != null ? `<span class="${p.edge > 0 ? 'pos' : ''}">Değer ${p.edge > 0 ? '+' : ''}${pct(p.edge, 1)}</span>` : ''}${p.bookmaker ? `<span>${esc(p.bookmaker)}</span>` : ''}</div>
+      <div class="meta"><span>Olasılık ${pct(p.prob)}</span>${p.edge != null ? `<span class="${p.edge > 0 ? 'pos' : ''}">Değer ${p.edge > 0 ? '+' : ''}${pct(p.edge, 1)}</span>` : ''}${p.bookmaker ? `<span>${esc(p.bookmaker)}</span>` : ''}${p.agree ? `<span class="agree" title="Model ${pct(p.model_p)}, piyasa ${pct(p.market_p)}">✓ model ve piyasa uyumlu</span>` : ''}</div>
       <button class="add" data-daily="${i}|${j}">Kupona ekle</button></article>`; }).join('') : '<p class="muted pad">Bu seviyeye uyan seçim yok.</p>'}
   </section>`).join('')}</div>`;
 }
@@ -1010,7 +1041,8 @@ document.addEventListener('click', async e => {
   else if (t.id === 'critApply') applyCrit();
   else if (t.id === 'btRun') runBacktest();
   else if (t.id === 'btApplyW') { S.w = +t.dataset.w; store.set('w', S.w); renderCritSum(); renderBtCrit(); renderCrit(); toast(`Piyasa payı %${Math.round(S.w * 100)} yapıldı. Maçlara uygulamak için Kriterler'de "Uygula"ya basın ya da testi yeniden çalıştırın.`); renderBacktest(); }
-  else if (t.id === 'critReset') { S.crit = {market: true, goals: true, table: true, form: true, injuries: false, fs: 1, ts: 1, is: 1}; S.w = 0.6; renderCrit(); }
+  else if (t.id === 'tuneRun') runTune();
+  else if (t.id === 'critReset') { S.crit = {market: true, goals: true, table: true, form: true, injuries: false, auto: true, fs: 1, ts: 1, is: 1}; S.w = 0.6; renderCrit(); }
   else if (t.id === 'histMore') { S.histShow = (S.histShow || 40) + 100; renderHistory(); }
   else if (t.id === 'notifyPerm') askNotify();
   else if (d.daily) { const [i, j] = d.daily.split('|').map(Number); const it = S.daily.tiers[Object.keys(S.daily.tiers)[i]].items[j]; addSlip(it.match.id, it.pick.code); }
@@ -1122,6 +1154,7 @@ $('#setForm').addEventListener('submit', async e => {
 });
 
 $('#dailyRecord').checked = store.get('dailyRecord', true);
+$('#dailyStrict').checked = store.get('dailyStrict', true);
 $('#srcSel').value = S.src;
 $('#autoMin').value = store.get('autoMin', 0); $('#notifyEdge').value = store.get('notifyEdge', 5);
 $('#autoMin').addEventListener('change', setupAuto); $('#notifyEdge').addEventListener('change', setupAuto);
@@ -1130,5 +1163,6 @@ curveObs.observe($('#histOut')); btObs.observe($('#btOut'));
 renderNotifyState(); setupAuto();
 switchTab(store.get('tab', 'matches'));
 loadCoupons();
+loadTune();
 loadStatus().then(() => { refreshQuota(false); setInterval(() => refreshQuota(false), 10 * 60000); }).then(() => loadLeagues()).then(() => { if (store.get('tab') === 'daily') runDaily(false); });
 }
