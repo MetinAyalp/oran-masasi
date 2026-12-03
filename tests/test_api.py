@@ -24,6 +24,8 @@ def client(tmp_path, monkeypatch):
         calls["af"] += 1
         if path == "/leagues":
             return [{"seasons": [{"year": 2026, "current": True}]}]
+        if path == "/status":
+            return {"requests": {"current": 7, "limit_day": 100}, "subscription": {"plan": "Free"}}
         if path == "/injuries":
             return [{"team": {"name": "Arsenal"}, "player": {"name": "Oyuncu X", "type": "Missing Fixture", "reason": "Diz"}}]
         st = demo.demo_standings("soccer_epl")
@@ -79,3 +81,11 @@ def test_credit_guard(client, monkeypatch):
         services._guard("odds", 50, "The Odds API")
     services.QUOTA["odds"] = {"remaining": "400"}
     services._guard("odds", 50, "The Odds API")
+
+
+def test_quota_endpoint(client):
+    c, calls = client
+    before = calls["af"]
+    q = c.get("/api/quota", params={"refresh": "true"}).json()
+    assert q["quota"]["football"]["remaining"] == "93" and q["quota"]["football"]["limit"] == "100"
+    assert q["has"] == {"odds": True, "football": True}

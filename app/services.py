@@ -124,7 +124,7 @@ def _odds_get(path: str, free: bool = False, **params):
         raise ServiceError(f"The Odds API'ye ulaşılamadı: {e}") from e
     rem = r.headers.get("x-requests-remaining")
     if rem is not None:
-        QUOTA["odds"] = {"remaining": rem, "used": r.headers.get("x-requests-used")}
+        QUOTA["odds"] = {"remaining": rem, "used": r.headers.get("x-requests-used"), "t": time.time()}
         _save_quota()
     if r.status_code == 401:
         raise ServiceError("The Odds API anahtarı geçersiz.")
@@ -154,11 +154,11 @@ def odds_scores(sport_key: str, refresh: bool = False):
 
 
 # ---------------------------------------------------------------- API-Football
-def _af_get(path: str, **params):
+def _af_get(path: str, free: bool = False, **params):
     s = settings()
     if not s["football_key"]:
         raise ServiceError("API-Football anahtarı girilmemiş.")
-    if (QUOTA.get("football") or {}).get("day") == date.today().isoformat():  # günlük kota her gün sıfırlanır
+    if not free and (QUOTA.get("football") or {}).get("day") == date.today().isoformat():  # günlük kota her gün sıfırlanır
         _guard("football", s["football_reserve"], "API-Football")
     try:
         r = httpx.get(f"{AF_BASE}{path}", params=params, headers={"x-apisports-key": s["football_key"]}, timeout=20)
@@ -166,7 +166,8 @@ def _af_get(path: str, **params):
         raise ServiceError(f"API-Football'a ulaşılamadı: {e}") from e
     rem = r.headers.get("x-ratelimit-requests-remaining")
     if rem is not None:
-        QUOTA["football"] = {"remaining": rem, "limit": r.headers.get("x-ratelimit-requests-limit"), "day": date.today().isoformat()}
+        QUOTA["football"] = {"remaining": rem, "limit": r.headers.get("x-ratelimit-requests-limit"),
+                             "day": date.today().isoformat(), "t": time.time()}
         _save_quota()
     if r.status_code >= 400:
         raise ServiceError(f"API-Football hatası ({r.status_code})")
@@ -238,3 +239,26 @@ def af_injuries_on(league_id: int, season: int, day: str):
     v, _ = cached(f"inj:{league_id}:{season}:{day}", 6 * 3600,
                   lambda: _af_get("/injuries", league=league_id, season=season, date=day))
     return v
+
+
+def refresh_quota() -> dict:
+    """Kalan istek haklarını kota harcamadan okur: The Odds API'de lig listesi, API-Football'da /status ücretsizdir."""
+    s, errors = settings(), {}
+    if s["odds_key"]:
+        try:
+            _odds_get("/sports/", free=True)
+        except ServiceError as e:
+            errors["odds"] = str(e)
+    if s["football_key"]:
+        try:
+            st = _af_get("/status", free=True)
+            req = (st or {}).get("requests") or {}
+            if "limit_day" in req:
+                QUOTA["football"] = {"remaining": str(int(req["limit_day"]) - int(req.get("current", 0))),
+                                     "limit": str(req["limit_day"]), "used": str(req.get("current", 0)),
+                                     "day": date.today().isoformat(), "t": time.time(),
+                                     "plan": ((st.get("subscription") or {}).get("plan"))}
+                _save_quota()
+        except ServiceError as e:
+            errors["football"] = str(e)
+    return errors

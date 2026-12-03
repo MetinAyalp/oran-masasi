@@ -74,6 +74,17 @@ label.inline{display:flex;align-items:center;gap:8px;color:var(--ink);font-size:
 .tabs button.on{color:var(--pri);background:var(--pri-soft)}
 .top-right{display:flex;align-items:center;gap:8px}
 .chips{display:flex;gap:6px}
+.quota{display:flex;gap:6px;border:0;background:none;padding:0;cursor:pointer}
+.qpill{display:inline-grid;grid-template-columns:auto auto auto;align-items:baseline;column-gap:5px;padding:5px 10px 7px;border-radius:10px;
+  background:var(--card2);border:1px solid var(--line);font-size:12px;position:relative;white-space:nowrap}
+.quota:hover .qpill{border-color:var(--pri)}
+.qpill .ql{color:var(--muted);font-weight:500}.qpill .short{display:none}
+.qpill b{font-size:14px;font-weight:800}.qpill small{color:var(--muted);font-size:11px}
+.qbar{position:absolute;left:10px;right:10px;bottom:3px;height:2px;border-radius:2px;background:var(--line);overflow:hidden}
+.qbar i{display:block;height:100%;background:var(--green)}
+.qpill.mid b{color:var(--amber)}.qpill.mid .qbar i{background:var(--amber)}
+.qpill.low b{color:var(--red)}.qpill.low .qbar i{background:var(--red)}
+.qpill.demo{display:inline-block;background:var(--amber-soft);color:var(--amber);border-color:transparent;font-weight:600}
 .chip{font-size:12px;padding:4px 9px;border-radius:99px;background:var(--card2);color:var(--muted);white-space:nowrap;font-weight:500}
 .chip.demo{background:var(--amber-soft);color:var(--amber)}
 
@@ -282,8 +293,9 @@ dialog::backdrop{background:#0b0d1266;backdrop-filter:blur(2px)}
   .match .sugg{grid-column:2/-1;padding-left:22px}
   .tiers,.two{grid-template-columns:minmax(0,1fr)}
   .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .chips{display:none}
+  .qpill .long{display:none}.qpill .short{display:inline}
 }
+@media(max-width:600px){.qpill small,.qbar{display:none}.qpill{padding:5px 8px}.qpill.demo{font-size:11px}}
 @media(max-width:820px){
   .shell{grid-template-columns:minmax(0,1fr)}
   .side{position:static;height:auto;max-height:42vh;border-right:0;border-bottom:1px solid var(--line)}

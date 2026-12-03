@@ -46,6 +46,17 @@ def status():
     }
 
 
+@app.get("/api/quota")
+def quota(refresh: bool = False):
+    """Kalan istek hakları. refresh=true ise servislerden kota harcamadan yeniden okunur."""
+    errors = {}
+    if refresh and not services.demo_mode():
+        errors = services.refresh_quota()
+    s = settings()
+    return {"demo": services.demo_mode(), "quota": QUOTA, "errors": errors,
+            "has": {"odds": bool(s["odds_key"]), "football": bool(s["football_key"])}}
+
+
 class Settings(BaseModel):
     odds_key: str | None = None
     football_key: str | None = None

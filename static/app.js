@@ -97,16 +97,38 @@ async function loadStatus() {
   try { S.status = await api('/api/status'); } catch (e) { toast(e.message); return; }
   renderChips();
 }
+function quotaPill(name, short, q, total, note) {
+  const rem = q ? parseInt(q.remaining, 10) : NaN;
+  const tot = total || (q && q.used != null ? rem + parseInt(q.used, 10) : NaN);
+  if (!q || isNaN(rem)) return `<span class="qpill" title="${esc(note)}"><span class="ql">${esc(name)}</span><b>?</b></span>`;
+  const r = isFinite(tot) && tot > 0 ? rem / tot : 1, lvl = r < .2 ? 'low' : r < .5 ? 'mid' : 'ok';
+  return `<span class="qpill ${lvl}" title="${esc(note)} Kalan ${rem}${isFinite(tot) ? ' / ' + tot : ''}.">
+    <span class="ql"><span class="long">${esc(name)}</span><span class="short">${esc(short)}</span></span>
+    <b>${rem}</b>${isFinite(tot) ? `<small>/${tot}</small>` : ''}
+    <i class="qbar"><i style="width:${Math.max(3, Math.min(100, r * 100)).toFixed(0)}%"></i></i></span>`;
+}
 function renderChips(q) {
   const s = S.status; if (!s) return;
-  q = q || s.quota || {};
-  const c = [];
-  if (s.demo) c.push('<span class="chip demo" title="API anahtarı girilmedi; örnek veriler gösteriliyor">Demo verisi</span>');
-  if (q.odds) c.push(`<span class="chip" title="The Odds API kalan kredi">Oran kotası: ${esc(q.odds.remaining)}</span>`);
-  if (q.football) c.push(`<span class="chip" title="API-Football bugün kalan istek">İstatistik kotası: ${esc(q.football.remaining)}</span>`);
-  $('#chips').innerHTML = c.join('');
+  if (q) S.quota = q;
+  q = S.quota || s.quota || {};
+  let html;
+  if (s.demo) html = '<span class="qpill demo" title="API anahtarı girilmedi; örnek veriler gösteriliyor, istek harcanmıyor.">Demo verisi · istek harcanmıyor</span>';
+  else {
+    const fl = q.football && q.football.limit ? parseInt(q.football.limit, 10) : NaN;
+    html = quotaPill('Oran API', 'Oran', q.odds, NaN, 'The Odds API: ücretsiz planda ayda 500 kredi, her ay yenilenir. Bir lig yüklemek bölge başına 2 kredi.')
+      + quotaPill('API-Football', 'İst.', q.football, fl, 'API-Football: ücretsiz planda günde 100 istek, her gün yenilenir.');
+  }
+  $('#chips').innerHTML = `<button class="quota" id="quotaBtn" title="Kalan istek haklarını yenile (istek harcamaz)">${html}</button>`;
   $('#quotaHint').textContent = s.demo ? 'Demo modundasınız. Gerçek oranlar için Ayarlar\'dan API anahtarlarını girin.'
     : `Her lig yüklemesi yaklaşık ${2 * s.regions.split(',').length} oran kredisi harcar; ${s.odds_ttl} dk önbellekte tutulur.`;
+}
+async function refreshQuota(showToast) {
+  try {
+    const js = await api('/api/quota?refresh=true');
+    renderChips(js.quota);
+    const errs = Object.values(js.errors || {});
+    if (showToast) toast(errs.length ? errs[0] : 'Kalan istek hakları güncellendi');
+  } catch (e) { if (showToast) toast(e.message); }
 }
 
 // ------------------------------------------------------------ lig listesi
@@ -607,6 +629,7 @@ document.addEventListener('click', async e => {
   else if (t.id === 'dailyRun') runDaily(false);
   else if (t.id === 'dailyFavs') runDaily(true);
   else if (t.id === 'histRefresh') loadHistory(true);
+  else if (t.id === 'quotaBtn') refreshQuota(true);
   else if (t.id === 'histMore') { S.histShow = (S.histShow || 40) + 100; renderHistory(); }
   else if (t.id === 'notifyPerm') askNotify();
   else if (d.daily) { const [i, j] = d.daily.split('|').map(Number); const it = S.daily.tiers[Object.keys(S.daily.tiers)[i]].items[j]; addSlip(it.match.id, it.pick.code); }
@@ -713,5 +736,5 @@ curveObs.observe($('#histOut'));
 renderNotifyState(); setupAuto();
 switchTab(store.get('tab', 'matches'));
 renderSlip();
-loadStatus().then(() => loadLeagues()).then(() => { if (store.get('tab') === 'daily') runDaily(false); });
+loadStatus().then(() => { refreshQuota(false); setInterval(() => refreshQuota(false), 10 * 60000); }).then(() => loadLeagues()).then(() => { if (store.get('tab') === 'daily') runDaily(false); });
 }

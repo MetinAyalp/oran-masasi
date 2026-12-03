@@ -26,6 +26,8 @@ API anahtarı girmeden de çalışır; o durumda **demo verisi** gösterilir (ge
 
 Anahtarları uygulamadaki **Ayarlar** penceresine girin. Anahtarlar bu klasördeki `.env` dosyasına kaydedilir. İsterseniz `.env.example` dosyasını `.env` adıyla kopyalayıp elle de doldurabilirsiniz.
 
+**Kalan istek hakkı:** Sağ üstteki göstergede The Odds API'nin aylık ve API-Football'un günlük kalan hakkı görünür (yeşil: bol, sarı: yarının altında, kırmızı: %20'nin altında). Üstüne tıklayınca yenilenir; bu kontrol istek harcamaz.
+
 **Kota kullanımı:** Bir ligin oranlarını çekmek, seçili bölge başına 2 kredi harcar (maç sonucu ve alt/üst). Lig listesi ücretsizdir. Oranlar varsayılan olarak 30 dakika, puan durumu 12 saat önbellekte tutulur. Aynı ligi bu süre içinde tekrar açmak kota harcamaz. "Yenile" düğmesi önbelleği atlar ve kota harcar.
 
 ## Nasıl tahmin yapıyor?
