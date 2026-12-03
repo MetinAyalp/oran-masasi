@@ -1,0 +1,8 @@
+.env
+cache/
+data/
+__pycache__/
+.venv/
+.surum
+.baslat.yeni
+.pytest_cache/

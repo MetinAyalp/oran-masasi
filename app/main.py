@@ -1,0 +1,346 @@
+"""Oran Masası — yerel web sunucusu."""
+from __future__ import annotations
+
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import demo, services, store
+from .leagues import describe, make_matcher
+from .model import analyse, daily_picks, league_profile
+from .services import QUOTA, ServiceError, cached, settings
+
+app = FastAPI(title="Oran Masası")
+STATIC = Path(__file__).resolve().parent.parent / "static"
+
+
+def _mask(k: str) -> str:
+    return (k[:4] + "…" + k[-3:]) if len(k) > 8 else ("•••" if k else "")
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _iso(d: datetime) -> str:
+    return d.isoformat().replace("+00:00", "Z")
+
+
+@app.get("/api/status")
+def status():
+    s = settings()
+    return {
+        "demo": services.demo_mode(),
+        "odds_key": _mask(s["odds_key"]), "football_key": _mask(s["football_key"]),
+        "regions": s["regions"], "odds_ttl": s["odds_ttl"], "stats_ttl": s["stats_ttl"],
+        "odds_reserve": s["odds_reserve"], "football_reserve": s["football_reserve"],
+        "quota": QUOTA,
+    }
+
+
+class Settings(BaseModel):
+    odds_key: str | None = None
+    football_key: str | None = None
+    regions: str | None = None
+    odds_ttl: int | None = None
+    stats_ttl: int | None = None
+    odds_reserve: int | None = None
+    football_reserve: int | None = None
+
+
+@app.post("/api/settings")
+def save(s: Settings):
+    data = s.model_dump()
+    for k in ("odds_key", "football_key"):  # maskeli değer geri gönderildiyse değiştirme
+        if data[k] is not None and "…" in data[k]:
+            data[k] = None
+    services.save_settings(data)
+    return status()
+
+
+@app.get("/api/leagues")
+def leagues(refresh: bool = False):
+    if services.demo_mode():
+        sports = demo.demo_sports()
+    else:
+        try:
+            sports, _ = cached("sports", 86400, services.odds_sports, refresh)
+        except ServiceError as e:
+            raise HTTPException(502, str(e))
+    out = [describe(s["key"], s["title"]) for s in sports]
+    out.sort(key=lambda x: (x["country"] != "Türkiye", x["country"] == "Diğer", x["country"], x["name"]))
+    return {"leagues": out, "demo": services.demo_mode()}
+
+
+def _standings(key: str, info: dict, refresh: bool):
+    """(tablo, sezon, uyarı) döndürür."""
+    if services.demo_mode():
+        return demo.demo_standings(key), "demo", None
+    if not info["af_id"]:
+        return [], None, "Bu lig istatistik servisine eşlenmemiş; tahminler oranlardan türetildi."
+    if not settings()["football_key"]:
+        return [], None, "API-Football anahtarı yok; tahminler yalnızca oranlardan türetildi."
+    try:
+        st, _, season = services.af_standings(info["af_id"], refresh)
+        return st, season, None if st else "Puan durumu boş geldi; tahminler oranlardan türetildi."
+    except ServiceError as e:
+        return [], None, f"{e} — tahminler oranlardan türetildi."
+
+
+def analyse_league(key: str, refresh: bool = False, weight: float = 0.6, events=None) -> dict:
+    s = settings()
+    if events is not None:
+        fetched, title = time.time(), demo.DEMO_LEAGUES.get(key, (key,))[0]
+    elif services.demo_mode():
+        if key not in demo.DEMO_LEAGUES:
+            raise HTTPException(404, "Demo modunda bu lig yok")
+        events, fetched = demo.demo_events(key), time.time()
+        title = demo.DEMO_LEAGUES[key][0]
+    else:
+        try:
+            events, fetched = cached(f"odds:{key}:{s['regions']}", s["odds_ttl"] * 60,
+                                     lambda: services.odds_events(key), refresh)
+        except ServiceError as e:
+            raise HTTPException(502, str(e))
+        title = events[0]["sport_title"] if events else key
+    info = describe(key, title)
+    st, season, warning = _standings(key, info, refresh)
+    prof = league_profile(st) if st else None
+    matcher = make_matcher(st) if st else None
+    weight = min(1.0, max(0.0, weight))
+    matches = [analyse(e, {"ok": True} if st else None, prof, matcher, weight) for e in events]
+    unmatched = sum(1 for m in matches if m.get("poisson", {}).get("source") == "oran") if st else 0
+    if st and unmatched:
+        warning = f"{unmatched} maçta takım adı puan tablosuyla eşleşmedi; bu maçlarda oran modeli kullanıldı."
+    return {
+        "league": info, "season": season, "fetched": fetched, "warning": warning,
+        "profile": prof, "matches": matches,
+        "standings": [{"rank": t.get("rank"), "team": t["team"]["name"], "played": t["all"]["played"],
+                       "gf": t["all"]["goals"]["for"], "ga": t["all"]["goals"]["against"],
+                       "points": t.get("points"), "form": t.get("form")} for t in st],
+        "quota": QUOTA,
+    }
+
+
+@app.get("/api/league/{key}")
+def league(key: str, refresh: bool = False, weight: float = 0.6):
+    return analyse_league(key, refresh, weight)
+
+
+# ---------------------------------------------------------------- günün tahminleri
+def _record_items(items, source):
+    return [{
+        "event_id": it["match"]["id"], "sport_key": it["league"]["key"], "league": it["league"]["name"],
+        "home": it["match"]["home"], "away": it["match"]["away"], "kickoff": it["match"]["time"],
+        "market": it["pick"]["market"], "code": it["pick"]["code"], "label": it["pick"]["label"],
+        "prob": it["pick"]["prob"], "price": it["pick"]["price"], "fair": it["pick"]["fair"],
+        "bookmaker": it["pick"]["bookmaker"], "edge": it["pick"]["edge"], "tier": it.get("tier"), "source": source,
+        "created": it.get("created"),
+    } for it in items]
+
+
+@app.get("/api/daily")
+def daily(keys: str, weight: float = 0.6, hours: int = 24, record: bool = True, foreign: bool = True):
+    store.use(services.demo_mode())
+    now, rows, errors = _now(), [], []
+    for key in [k for k in keys.split(",") if k][:40]:
+        try:
+            L = analyse_league(key, False, weight)
+        except HTTPException as e:
+            errors.append(f"{key}: {e.detail}")
+            continue
+        rows += [(L["league"], m) for m in L["matches"]]
+    window = hours
+    def within(h):
+        lim = _iso(now + timedelta(hours=h))
+        return [(lg, m) for lg, m in rows if _iso(now) <= m["time"] <= lim]
+    sel = within(window)
+    while len(sel) < 6 and window < 168 and rows:
+        window *= 2
+        sel = within(window)
+    if not foreign:  # iddaa modu: yabancı oranlar değer hesabına girmez
+        for _, m in sel:
+            for p in m.get("picks", []):
+                p.update(price=None, edge=None, bookmaker=None, kelly=0.0)
+    tiers = daily_picks(sel, require_price=foreign)
+    saved = 0
+    if record:
+        saved = store.add(_record_items([it for t in tiers.values() for it in t["items"]], "günün"))
+    return {"tiers": tiers, "window_hours": window, "matches": len(sel), "saved": saved, "errors": errors}
+
+
+# ---------------------------------------------------------------- kayıt ve sonuç takibi
+class TrackItem(BaseModel):
+    event_id: str
+    sport_key: str
+    league: str = ""
+    home: str
+    away: str
+    kickoff: str
+    market: str
+    code: str
+    label: str
+    prob: float
+    price: float | None = None
+    fair: float | None = None
+    bookmaker: str | None = None
+    edge: float | None = None
+    tier: str | None = None
+    source: str = "kupon"
+
+
+@app.post("/api/track")
+def track(items: list[TrackItem]):
+    store.use(services.demo_mode())
+    return {"saved": store.add([i.model_dump() for i in items])}
+
+
+@app.delete("/api/track")
+def untrack(pid: str):
+    store.use(services.demo_mode())
+    store.delete(pid)
+    return {"ok": True}
+
+
+def _seed_demo_history():
+    """Demo modunda başarı sayfası boş görünmesin diye son 30 günün örnek kayıtlarını üretir."""
+    today, lams = _now(), {}
+    for d in range(30, 0, -1):
+        base = today - timedelta(days=d)
+        rows = []
+        for key in demo.DEMO_LEAGUES:
+            evs = demo.demo_events(key, base, spread_days=False)[:3]
+            L = analyse_league(key, events=evs)
+            lams.update({e["id"]: e["_lambda"] for e in evs})
+            rows += [(L["league"], m) for m in L["matches"]]
+        items = [it for t in daily_picks(rows, per_tier=2).values() for it in t["items"]]
+        for it in items:
+            it["created"] = (base - timedelta(hours=6)).timestamp()
+        store.add(_record_items(items, "günün"), allow_past=True)
+    _settle_demo(lams)
+
+
+def _settle_demo(lams=None):
+    now = _iso(_now())
+    for r in store.pending():
+        if r["kickoff"] > now:
+            continue
+        lam = (lams or {}).get(r["event_id"], (1.45, 1.15))
+        h, a, ht = demo.simulate_score(r["event_id"], lam)
+        st = store.settle_one(r["code"], h, a, ht)
+        store.set_result(r["pid"], st or "sonuçsuz", f"{h}-{a}", f"{ht[0]}-{ht[1]}")
+
+
+def _halftimes(sport_key: str, rows: list[dict]) -> dict:
+    """İlk yarı skoru gereken kayıtlar için API-Football fikstürlerinden (event_id -> (h, a))."""
+    info = describe(sport_key, sport_key)
+    if not info["af_id"] or not settings()["football_key"]:
+        return {}
+    days = sorted(r["kickoff"][:10] for r in rows)
+    try:
+        season = services.af_current_season(info["af_id"])
+        fx = services.af_fixtures(info["af_id"], season, days[0], days[-1])
+    except ServiceError:
+        return {}
+    teams = [{"team": {"name": f["teams"]["home"]["name"]}, "fx": f} for f in fx]
+    match = make_matcher(teams)
+    out = {}
+    for r in rows:
+        t = match(r["home"])
+        if t and t["fx"]["fixture"]["date"][:10] == r["kickoff"][:10]:
+            ht = t["fx"].get("score", {}).get("halftime") or {}
+            if ht.get("home") is not None:
+                out[r["event_id"]] = (ht["home"], ht["away"])
+    return out
+
+
+@app.post("/api/settle")
+def settle(refresh: bool = False):
+    demo_on = services.demo_mode()
+    store.use(demo_on)
+    if demo_on:
+        _settle_demo()
+        return {"settled": "demo", "errors": []}
+    now = _now()
+    due = [r for r in store.pending() if r["kickoff"] < _iso(now - timedelta(hours=2, minutes=15))]
+    by_sport: dict[str, list] = {}
+    for r in due:
+        by_sport.setdefault(r["sport_key"], []).append(r)
+    done, errors = 0, []
+    for sport, rows in by_sport.items():
+        try:
+            scores = {e["id"]: e for e in services.odds_scores(sport, refresh)}
+        except ServiceError as e:
+            errors.append(f"{sport}: {e}")
+            continue
+        need_ht = [r for r in rows if r["code"].startswith("İY")]
+        hts = _halftimes(sport, need_ht) if need_ht else {}
+        for r in rows:
+            ev = scores.get(r["event_id"])
+            old = r["kickoff"] < _iso(now - timedelta(days=3))
+            if not ev or not ev.get("completed") or not ev.get("scores"):
+                if old:
+                    store.set_result(r["pid"], "sonuçsuz", None)
+                continue
+            sc = {s["name"]: int(float(s["score"])) for s in ev["scores"]}
+            h, a = sc.get(ev["home_team"]), sc.get(ev["away_team"])
+            if h is None or a is None:
+                continue
+            ht = hts.get(r["event_id"])
+            st = store.settle_one(r["code"], h, a, ht)
+            if st is None:
+                if old:
+                    store.set_result(r["pid"], "sonuçsuz", f"{h}-{a}")
+                continue
+            store.set_result(r["pid"], st, f"{h}-{a}", f"{ht[0]}-{ht[1]}" if ht else None)
+            done += 1
+    return {"settled": done, "errors": errors, "quota": QUOTA}
+
+
+@app.get("/api/history")
+def history(days: int = 90):
+    demo_on = services.demo_mode()
+    store.use(demo_on)
+    flag = store.DATA / "demo_seeded"
+    if demo_on and not flag.exists():
+        _seed_demo_history()
+        flag.touch()
+    return {**store.history(days), "demo": demo_on}
+
+
+# ---------------------------------------------------------------- sakatlık / kadro / API-Football tahmini
+@app.get("/api/extra/{key}/{event_id}")
+def extra(key: str, event_id: str, home: str, away: str, kickoff: str):
+    if services.demo_mode():
+        return demo.demo_extra(event_id, home, away)
+    info = describe(key, key)
+    if not info["af_id"]:
+        raise HTTPException(404, "Bu lig istatistik servisine eşlenmemiş.")
+    if not settings()["football_key"]:
+        raise HTTPException(400, "API-Football anahtarı girilmemiş.")
+    try:
+        season = services.af_current_season(info["af_id"])
+        d = datetime.fromisoformat(kickoff.replace("Z", "+00:00"))
+        fx = services.af_fixtures(info["af_id"], season, (d - timedelta(days=1)).date().isoformat(),
+                                  (d + timedelta(days=1)).date().isoformat())
+    except ServiceError as e:
+        raise HTTPException(502, str(e))
+    mh = make_matcher([{"team": {"name": f["teams"]["home"]["name"]}, "fx": f} for f in fx])
+    t = mh(home)
+    if not t or not make_matcher([{"team": {"name": t["fx"]["teams"]["away"]["name"]}}])(away):
+        raise HTTPException(404, "Maç API-Football fikstüründe bulunamadı.")
+    near = d - _now() < timedelta(hours=2)
+    return {"fixture": t["fx"]["fixture"]["id"], **services.af_fixture_extra(t["fx"]["fixture"]["id"], near)}
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")

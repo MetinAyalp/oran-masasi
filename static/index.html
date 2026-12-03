@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oran Masası</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="ball" aria-hidden="true"></span><b>Oran Masası</b><span class="sub">futbol oran analizi ve tahmin</span></div>
+  <div class="chips" id="chips"></div>
+  <button class="btn ghost" id="slipBtn">Kupon <span class="count" id="slipCount">0</span></button>
+  <button class="btn ghost" id="setBtn">Ayarlar</button>
+</header>
+
+<div class="shell">
+  <aside class="side" id="side">
+    <div class="side-head">
+      <input id="leagueSearch" type="search" placeholder="Lig ya da ülke ara" autocomplete="off">
+      <div class="row gap">
+        <button class="btn small" id="loadFavs">Favorileri yükle</button>
+        <button class="btn small ghost" id="refreshLeagues" title="Lig listesini yenile">Listeyi yenile</button>
+      </div>
+      <p class="hint" id="quotaHint"></p>
+    </div>
+    <div id="leagueList" class="league-list"><p class="muted pad">Ligler yükleniyor…</p></div>
+  </aside>
+
+  <main class="main">
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="daily">Günün tahminleri</button>
+      <button role="tab" data-tab="matches" class="on">Maçlar</button>
+      <button role="tab" data-tab="value">Değerli oranlar</button>
+      <button role="tab" data-tab="builder">Tahmin oluştur</button>
+      <button role="tab" data-tab="history">Başarı</button>
+      <button role="tab" data-tab="table">Puan durumu</button>
+    </nav>
+
+    <div class="toolbar">
+      <label class="weight">Piyasa ağırlığı <input type="range" id="weight" min="0" max="100" step="5" value="60"><output id="weightOut">%60</output></label>
+      <label class="weight">Oran kaynağı <select id="srcSel" style="width:auto">
+        <option value="yabanci">Yabancı siteler (en iyi oran)</option>
+        <option value="iddaa">iddaa (benim yazdığım oranlar)</option></select></label>
+      <span class="hint">Piyasa ağırlığının kalanı istatistik modeline gider. iddaa modunda değer yalnızca sizin yazdığınız oranlarla hesaplanır.</span>
+    </div>
+
+    <section id="tab-daily" class="tab">
+      <div class="row gap wrap dailybar">
+        <button class="btn" id="dailyRun">Yüklü liglerden üret</button>
+        <button class="btn ghost" id="dailyFavs">Favorileri tara ve üret</button>
+        <label class="inline"><input type="checkbox" id="dailyRecord" checked> Başarı takibine otomatik kaydet</label>
+      </div>
+      <details class="notify"><summary>Otomatik yenileme ve bildirim</summary>
+        <div class="grid2">
+          <label>Yüklü ligleri yenile<select id="autoMin"><option value="0">Kapalı</option><option value="15">15 dakikada bir</option><option value="30">30 dakikada bir</option><option value="60">Saatte bir</option></select></label>
+          <label>Bildirim için en düşük değer (%)<input type="number" id="notifyEdge" min="1" step="1" value="5"></label>
+          <div><button class="btn small ghost" type="button" id="notifyPerm">Mac bildirimine izin ver</button><p class="hint">Durum: <span id="notifyState"></span></p></div>
+        </div>
+        <p class="hint">Sayfa açık kaldığı sürece çalışır. Oranlar önbellek süresi dolduğunda servisten yeniden çekilir ve kota harcar. Yeni bir değerli oran çıkınca Mac bildirimi gelir.</p>
+      </details>
+      <div id="dailyOut"><div class="empty"><b>Günün tahminleri</b>Lig yükleyip "Yüklü liglerden üret" düğmesine basın. Seçimler güvenli, orta risk ve yüksek oran diye üç seviyeye ayrılır.</div></div>
+    </section>
+    <section id="tab-history" class="tab">
+      <div class="row gap wrap dailybar">
+        <button class="btn" id="histRefresh">Sonuçları güncelle</button>
+        <label class="inline">Dönem <select id="histDays" style="width:auto"><option value="7">Son 7 gün</option><option value="30">Son 30 gün</option><option value="90" selected>Son 90 gün</option><option value="3650">Tümü</option></select></label>
+      </div>
+      <p class="hint">Günün tahminleri ve kupona eklenen her seçim kaydedilir. Maç bitince skor The Odds API'den alınıp sonuç işlenir (spor dalı başına 2 kredi, 1 saat önbellek). Kâr, kayıt anındaki en iyi oranla her seçime 1 birim yatırılmış gibi hesaplanır.</p>
+      <div id="histOut"></div>
+    </section>
+    <section id="tab-matches" class="tab on"></section>
+    <section id="tab-value" class="tab"></section>
+    <section id="tab-builder" class="tab">
+      <form id="crit" class="crit">
+        <fieldset><legend>Pazarlar</legend>
+          <div class="checks" id="mkChecks"></div>
+        </fieldset>
+        <fieldset><legend>Oran ve olasılık</legend>
+          <div class="grid2">
+            <label>En düşük oran<input type="number" step="0.01" min="1" name="minOdds" value="1.40"></label>
+            <label>En yüksek oran<input type="number" step="0.01" min="1" name="maxOdds" value="3.50"></label>
+            <label>En düşük olasılık (%)<input type="number" step="1" min="0" max="100" name="minProb" value="45"></label>
+            <label>En düşük değer (%)<input type="number" step="0.5" name="minEdge" value="-100"></label>
+          </div>
+        </fieldset>
+        <fieldset><legend>Maç</legend>
+          <div class="grid2">
+            <label>Zaman aralığı<select name="days"><option value="1">24 saat</option><option value="2">48 saat</option><option value="3" selected>3 gün</option><option value="7">7 gün</option><option value="99">Tümü</option></select></label>
+            <label>Sıralama<select name="sort"><option value="prob">Olasılık</option><option value="edge">Değer</option><option value="price">Oran</option><option value="time">Saat</option></select></label>
+            <label>Ev sahibi formu en az (%)<input type="number" min="0" max="100" name="homeForm" value="0"></label>
+            <label>Puan farkı en az (sıra)<input type="number" min="0" name="rankGap" value="0"></label>
+            <label>Gol beklentisi en az<input type="number" step="0.1" min="0" name="minXg" value="0"></label>
+            <label>Sonuç sayısı<input type="number" min="1" max="200" name="limit" value="20"></label>
+          </div>
+          <label class="inline"><input type="checkbox" name="onePerMatch" checked> Her maçtan en fazla bir seçim</label>
+          <label class="inline"><input type="checkbox" name="needPrice" checked> Yalnızca oranı olan seçimler</label>
+        </fieldset>
+        <div class="row gap wrap">
+          <button class="btn" type="submit">Tahminleri getir</button>
+          <select id="presetSel" aria-label="Kayıtlı kriter"><option value="">Kayıtlı kriterler</option></select>
+          <input id="presetName" placeholder="Kriter adı" style="max-width:180px" aria-label="Kriter adı">
+          <button class="btn ghost" type="button" id="presetSave">Kriterleri kaydet</button>
+          <button class="btn ghost" type="button" id="presetDel">Sil</button>
+        </div>
+      </form>
+      <div id="builderOut"></div>
+    </section>
+    <section id="tab-table" class="tab"></section>
+  </main>
+
+  <aside class="slip" id="slip" aria-label="Kupon">
+    <div class="slip-head"><b>Kupon</b><button class="btn small ghost" id="slipClose">Kapat</button></div>
+    <div id="slipBody"></div>
+  </aside>
+</div>
+
+<dialog id="setDlg">
+  <form method="dialog" id="setForm" class="dlg">
+    <h2>Ayarlar</h2>
+    <p class="hint">Anahtarlar yalnızca bu bilgisayardaki <code>.env</code> dosyasına kaydedilir. Anahtar girilmezse uygulama örnek verilerle (demo) çalışır.</p>
+    <label>The Odds API anahtarı<input name="odds_key" autocomplete="off" placeholder="the-odds-api.com adresinden alın"></label>
+    <label>API-Football anahtarı<input name="football_key" autocomplete="off" placeholder="dashboard.api-football.com adresinden alın"></label>
+    <div class="grid2">
+      <label>Oran bölgesi<select name="regions">
+        <option value="eu">Avrupa (eu)</option><option value="uk">Birleşik Krallık (uk)</option>
+        <option value="eu,uk">Avrupa + Birleşik Krallık</option><option value="us">ABD (us)</option><option value="au">Avustralya (au)</option>
+      </select></label>
+      <label>Oran önbelleği (dakika)<input type="number" name="odds_ttl" min="1"></label>
+      <label>İstatistik önbelleği (saat)<input type="number" name="stats_ttl" min="1"></label>
+      <label>Oran kredisi koruma sınırı<input type="number" name="odds_reserve" min="0"></label>
+      <label>API-Football günlük koruma sınırı<input type="number" name="football_reserve" min="0"></label>
+    </div>
+    <p class="hint">Kalan kredi koruma sınırına inince uygulama yeni istek atmaz, önbellekteki son verileri gösterir. Örneğin sınır 50 ise The Odds API'deki son 50 kredinize dokunulmaz.</p>
+    <p class="hint">Kota: The Odds API'de bir ligin oranlarını çekmek, bölge başına 2 kredi harcar (maç sonucu + alt/üst). Lig listesi ücretsizdir. API-Football'da bir ligin puan durumu 1 istektir. Önbellek süresi dolmadan aynı lig tekrar istenmez. "Yenile" düğmesi önbelleği atlar ve kredi harcar.</p>
+    <div class="row gap end"><button class="btn ghost" value="cancel">Vazgeç</button><button class="btn" id="setSave" value="default">Kaydet</button></div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status"></div>
+<footer class="foot">Tahminler olasılık hesabıdır, kazanç garantisi vermez. Bahis risk içerir; kaybetmeyi göze alabileceğiniz tutarla oynayın.</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>

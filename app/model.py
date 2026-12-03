@@ -1,0 +1,358 @@
+"""Analiz motoru: oranlardan olasılık, Poisson modeli, birleşik tahmin ve değer hesabı."""
+from __future__ import annotations
+
+import math
+from collections import Counter
+from statistics import mean
+
+MAX_GOALS = 10
+
+
+# ---------------------------------------------------------------- oranlar
+def fair_probs(prices: list[float]) -> list[float]:
+    """Bahis sitesinin marjını orantılı yöntemle ayıklar."""
+    inv = [1.0 / p for p in prices if p and p > 1.0]
+    if len(inv) != len(prices):
+        return []
+    s = sum(inv)
+    return [x / s for x in inv]
+
+
+def margin(prices: list[float]) -> float:
+    return sum(1.0 / p for p in prices) - 1.0
+
+
+def _h2h_prices(market: dict, home: str, away: str) -> list[float] | None:
+    by = {o["name"]: o["price"] for o in market.get("outcomes", [])}
+    if home in by and away in by and "Draw" in by:
+        return [by[home], by["Draw"], by[away]]
+    return None
+
+
+def _totals(market: dict) -> dict[float, tuple[float, float]]:
+    out: dict[float, dict[str, float]] = {}
+    for o in market.get("outcomes", []):
+        pt = o.get("point")
+        if pt is None:
+            continue
+        out.setdefault(float(pt), {})[o["name"]] = o["price"]
+    return {pt: (v["Over"], v["Under"]) for pt, v in out.items() if "Over" in v and "Under" in v}
+
+
+def market_summary(event: dict) -> dict:
+    """Tüm bahis sitelerinden ortalama adil olasılık, en iyi oran ve marj."""
+    home, away = event["home_team"], event["away_team"]
+    h2h_fair, h2h_rows, best = [], [], [None, None, None]
+    tot_rows: dict[float, list] = {}
+    for bm in event.get("bookmakers", []):
+        row = {"bookmaker": bm.get("title", bm.get("key")), "h2h": None, "totals": {}}
+        for m in bm.get("markets", []):
+            if m["key"] == "h2h":
+                pr = _h2h_prices(m, home, away)
+                if pr:
+                    fp = fair_probs(pr)
+                    if fp:
+                        h2h_fair.append(fp)
+                        row["h2h"] = pr
+                        row["margin"] = round(margin(pr) * 100, 2)
+                        for i, p in enumerate(pr):
+                            if best[i] is None or p > best[i]["price"]:
+                                best[i] = {"price": p, "bookmaker": row["bookmaker"]}
+            elif m["key"] == "totals":
+                for pt, (ov, un) in _totals(m).items():
+                    tot_rows.setdefault(pt, []).append((ov, un, row["bookmaker"]))
+                    row["totals"][str(pt)] = [ov, un]
+        if row["h2h"] or row["totals"]:
+            h2h_rows.append(row)
+
+    res: dict = {"bookmakers": h2h_rows, "count": len(h2h_rows)}
+    if h2h_fair:
+        res["h2h"] = {
+            "fair": [mean(x[i] for x in h2h_fair) for i in range(3)],
+            "best": best,
+            "avg_margin": round(mean(r["margin"] for r in h2h_rows if r.get("margin") is not None), 2),
+        }
+    if tot_rows:
+        # en çok sitenin verdiği çizgi; eşitlikte 2.5'e en yakın olan
+        line = max(tot_rows, key=lambda p: (len(tot_rows[p]), -abs(p - 2.5)))
+        rows = tot_rows[line]
+        fair_over = mean(fair_probs([o, u])[0] for o, u, _ in rows)
+        bo = max(rows, key=lambda r: r[0])
+        bu = max(rows, key=lambda r: r[1])
+        res["totals"] = {
+            "line": line,
+            "fair": [fair_over, 1 - fair_over],
+            "best": [{"price": bo[0], "bookmaker": bo[2]}, {"price": bu[1], "bookmaker": bu[2]}],
+            "lines": sorted(tot_rows),
+        }
+    return res
+
+
+# ---------------------------------------------------------------- Poisson
+def _pois(k: int, lam: float) -> float:
+    return math.exp(-lam) * lam**k / math.factorial(k)
+
+
+def score_matrix(lh: float, la: float, n: int = MAX_GOALS) -> list[list[float]]:
+    ph = [_pois(i, lh) for i in range(n + 1)]
+    pa = [_pois(j, la) for j in range(n + 1)]
+    return [[ph[i] * pa[j] for j in range(n + 1)] for i in range(n + 1)]
+
+
+def matrix_markets(m: list[list[float]], line: float = 2.5) -> dict:
+    n = len(m)
+    hw = sum(m[i][j] for i in range(n) for j in range(n) if i > j)
+    dr = sum(m[i][i] for i in range(n))
+    aw = sum(m[i][j] for i in range(n) for j in range(n) if i < j)
+    over = sum(m[i][j] for i in range(n) for j in range(n) if i + j > line)
+    btts = sum(m[i][j] for i in range(1, n) for j in range(1, n))
+    tot = hw + dr + aw
+    scores = sorted(((m[i][j], f"{i}-{j}") for i in range(6) for j in range(6)), reverse=True)[:6]
+    return {
+        "h2h": [hw / tot, dr / tot, aw / tot],
+        "over": over / tot,
+        "btts": btts / tot,
+        "top_scores": [{"score": s, "p": p / tot} for p, s in scores],
+        "grid": [[round(m[i][j] / tot, 4) for j in range(6)] for i in range(6)],
+    }
+
+
+HT_SHARE = 0.45  # gollerin yaklaşık %45'i ilk yarıda atılır
+
+
+def halftime_markets(lh: float, la: float) -> dict:
+    """İlk yarı / maç sonucu ve ilk yarı gol olasılıkları.
+
+    İlk ve ikinci yarı golleri ayrı Poisson süreçleri sayılır (ilk yarı payı HT_SHARE).
+    """
+    n = 7
+    h1 = score_matrix(lh * HT_SHARE, la * HT_SHARE, n)
+    h2 = score_matrix(lh * (1 - HT_SHARE), la * (1 - HT_SHARE), n)
+
+    def res(a, b):
+        return "1" if a > b else "X" if a == b else "2"
+
+    htft: dict[str, float] = {}
+    for i in range(n + 1):
+        for j in range(n + 1):
+            p1 = h1[i][j]
+            if p1 < 1e-7:
+                continue
+            ht = res(i, j)
+            for k in range(n + 1):
+                for m in range(n + 1):
+                    p = p1 * h2[k][m]
+                    if p < 1e-9:
+                        continue
+                    key = f"{ht}/{res(i + k, j + m)}"
+                    htft[key] = htft.get(key, 0.0) + p
+    tot = sum(htft.values())
+    htft = {k: v / tot for k, v in htft.items()}
+    t1 = sum(h1[i][j] for i in range(n + 1) for j in range(n + 1))
+    ht_goals = [sum(h1[i][j] for i in range(n + 1) for j in range(n + 1) if i + j == g) / t1 for g in range(3)]
+    ht_res = [sum(v for k, v in htft.items() if k.startswith(r + "/")) for r in "1X2"]
+    return {
+        "htft": {k: round(v, 5) for k, v in sorted(htft.items(), key=lambda x: -x[1])},
+        "ht_over05": 1 - ht_goals[0], "ht_over15": 1 - ht_goals[0] - ht_goals[1], "ht_h2h": ht_res,
+    }
+
+
+def _shrink(raw: float, n: int, k: float = 4.0) -> float:
+    """Az maç oynanmışsa gücü lig ortalamasına (1.0) doğru çeker."""
+    return (n * raw + k) / (n + k)
+
+
+def league_profile(standings: list[dict]) -> dict | None:
+    hg = sum(t["home"]["goals"]["for"] for t in standings)
+    ag = sum(t["away"]["goals"]["for"] for t in standings)
+    hp = sum(t["home"]["played"] for t in standings)
+    ap = sum(t["away"]["played"] for t in standings)
+    if hp < 5 or ap < 5:
+        return None
+    return {"home_avg": hg / hp, "away_avg": ag / ap}
+
+
+def team_lambdas(home: dict, away: dict, prof: dict) -> tuple[float, float]:
+    """Ev/deplasman hücum-savunma güçlerinden beklenen goller."""
+    H, A = prof["home_avg"], prof["away_avg"]
+
+    def rate(goals: float, played: int, base: float) -> float:
+        return _shrink((goals / played) / base if played else 1.0, played)
+
+    hp, ap = home["home"]["played"], away["away"]["played"]
+    att_h = rate(home["home"]["goals"]["for"], hp, H)
+    def_h = rate(home["home"]["goals"]["against"], hp, A)
+    att_a = rate(away["away"]["goals"]["for"], ap, A)
+    def_a = rate(away["away"]["goals"]["against"], ap, H)
+    return max(0.15, att_h * def_a * H), max(0.15, att_a * def_h * A)
+
+
+def implied_lambdas(h2h_fair: list[float], over_fair: float | None, line: float = 2.5) -> tuple[float, float]:
+    """İstatistik yoksa: oranlarla en iyi örtüşen Poisson parametrelerini bulur."""
+    best, err = (1.4, 1.1), 1e9
+    for t10 in range(10, 51):  # toplam gol 1.0-5.0
+        tot = t10 / 10
+        for s100 in range(15, 86, 2):  # ev payı
+            lh, la = tot * s100 / 100, tot * (1 - s100 / 100)
+            mk = matrix_markets(score_matrix(lh, la, 8), line)
+            e = (mk["h2h"][0] - h2h_fair[0]) ** 2 + (mk["h2h"][2] - h2h_fair[2]) ** 2
+            if over_fair is not None:
+                e += (mk["over"] - over_fair) ** 2
+            else:
+                e += 0.002 * (tot - 2.6) ** 2  # çizgi yoksa tipik gol ortalamasına hafif çekim
+            if e < err:
+                best, err = (lh, la), e
+    return best
+
+
+# ---------------------------------------------------------------- birleşik tahmin
+def form_points(form: str | None) -> float | None:
+    if not form:
+        return None
+    pts = {"W": 3, "D": 1, "L": 0}
+    f = [pts[c] for c in form[-5:] if c in pts]
+    return round(sum(f) / (3 * len(f)), 3) if f else None
+
+
+def analyse(event: dict, standings: dict[str, dict] | None, prof: dict | None,
+            match_team=None, weight_market: float = 0.6) -> dict:
+    home, away = event["home_team"], event["away_team"]
+    mkt = market_summary(event)
+    line = mkt.get("totals", {}).get("line", 2.5)
+
+    st_h = st_a = None
+    if standings and prof and match_team:
+        st_h, st_a = match_team(home), match_team(away)
+
+    source = "istatistik"
+    if st_h and st_a and st_h["home"]["played"] and st_a["away"]["played"]:
+        lh, la = team_lambdas(st_h, st_a, prof)
+    elif "h2h" in mkt:
+        lh, la = implied_lambdas(mkt["h2h"]["fair"], mkt.get("totals", {}).get("fair", [None])[0], line)
+        source = "oran"
+    else:
+        return {"id": event["id"], "home": home, "away": away, "time": event["commence_time"],
+                "market": mkt, "error": "Bu maç için oran yok"}
+
+    pm = matrix_markets(score_matrix(lh, la), line)
+    pm.update(halftime_markets(lh, la))
+    w = weight_market if source == "istatistik" else 1.0
+
+    def blend(m_p, p_p):
+        return m_p if p_p is None else (p_p if m_p is None else w * m_p + (1 - w) * p_p)
+
+    final = {}
+    if "h2h" in mkt:
+        final["h2h"] = [blend(mkt["h2h"]["fair"][i], pm["h2h"][i]) for i in range(3)]
+    else:
+        final["h2h"] = pm["h2h"]
+    t_fair = mkt.get("totals", {}).get("fair")
+    over = blend(t_fair[0] if t_fair else None, pm["over"])
+    final["totals"] = [over, 1 - over]
+    final["btts"] = pm["btts"]
+
+    picks = build_picks(mkt, final, line, pm)
+    value = [p for p in picks if p["edge"] is not None and p["edge"] > 0]
+    top = max(value, key=lambda p: p["edge"]) if value else max(picks, key=lambda p: p["prob"])
+
+    def team_info(t):
+        if not t:
+            return None
+        return {"rank": t.get("rank"), "points": t.get("points"), "form": t.get("form"),
+                "form_score": form_points(t.get("form")), "played": t["all"]["played"],
+                "gf": t["all"]["goals"]["for"], "ga": t["all"]["goals"]["against"]}
+
+    return {
+        "id": event["id"], "home": home, "away": away, "time": event["commence_time"],
+        "market": mkt, "poisson": {**pm, "lambda": [round(lh, 2), round(la, 2)], "source": source},
+        "final": final, "line": line, "picks": picks, "suggestion": top,
+        "teams": {"home": team_info(st_h), "away": team_info(st_a)},
+        "weight_market": w,
+    }
+
+
+LABELS = {"1": "Ev sahibi", "X": "Beraberlik", "2": "Deplasman"}
+
+
+def build_picks(mkt: dict, final: dict, line: float, pm: dict | None = None) -> list[dict]:
+    picks = []
+
+    def add(market, code, label, prob, best):
+        price = best["price"] if best else None
+        edge = price * prob - 1 if price else None
+        kelly = edge / (price - 1) if edge and edge > 0 and price > 1 else 0.0
+        picks.append({
+            "market": market, "code": code, "label": label, "prob": prob,
+            "fair_odds": 1 / prob if prob > 0 else None,
+            "price": price, "bookmaker": best["bookmaker"] if best else None,
+            "edge": edge, "kelly": kelly,
+        })
+
+    best = mkt.get("h2h", {}).get("best", [None] * 3)
+    for i, code in enumerate(["1", "X", "2"]):
+        add("1X2", code, LABELS[code], final["h2h"][i], best[i])
+    tb = mkt.get("totals", {}).get("best", [None, None])
+    add("Alt/Üst", f"Ü{line}", f"{line} Üst", final["totals"][0], tb[0])
+    add("Alt/Üst", f"A{line}", f"{line} Alt", final["totals"][1], tb[1])
+    add("KG", "KG+", "Karşılıklı gol var", final["btts"], None)
+    add("KG", "KG-", "Karşılıklı gol yok", 1 - final["btts"], None)
+    p1, px, p2 = final["h2h"]
+    add("Çifte şans", "1X", "Ev sahibi ya da beraberlik", p1 + px, None)
+    add("Çifte şans", "X2", "Beraberlik ya da deplasman", px + p2, None)
+    add("Çifte şans", "12", "Beraberlik olmaz", p1 + p2, None)
+    if pm:
+        add("İlk yarı", "İY0.5Ü", "İlk yarı 0.5 üst", pm["ht_over05"], None)
+        add("İlk yarı", "İY1.5Ü", "İlk yarı 1.5 üst", pm["ht_over15"], None)
+        for k, v in pm["htft"].items():
+            add("İY/MS", "İYMS:" + k, f"İY/MS {k}", v, None)
+        for s in pm["top_scores"][:3]:
+            add("Kesin skor", "KS:" + s["score"], f"Kesin skor {s['score']}", s["p"], None)
+    return picks
+
+
+def most_common(xs):
+    return Counter(xs).most_common(1)[0][0] if xs else None
+
+
+# ---------------------------------------------------------------- günün tahminleri
+TIERS = [
+    # ad, açıklama, oran aralığı, en düşük olasılık, en düşük değer (None: şart yok), sıralama
+    ("güvenli", "Yüksek olasılık, düşük oran", (1.20, 1.65), 0.68, -0.03, "prob"),
+    ("orta", "Dengeli olasılık ve oran", (1.65, 2.40), 0.48, -0.02, "edge"),
+    ("yüksek", "Yüksek oran, pozitif değer", (2.40, 7.00), 0.18, 0.03, "edge"),
+]
+DAILY_MARKETS = {"1X2", "Alt/Üst", "KG", "Çifte şans", "İlk yarı"}
+
+
+def daily_picks(rows: list[tuple[dict, dict]], per_tier: int = 5, require_price: bool = True) -> dict:
+    """rows: (lig bilgisi, analiz edilmiş maç). Her seviyeden en iyi seçimleri döndürür."""
+    used, out = set(), {}
+    for name, desc, (lo, hi), pmin, emin, sort in TIERS:
+        cands = []
+        for lg, m in rows:
+            if m.get("error"):
+                continue
+            for p in m["picks"]:
+                if p["market"] not in DAILY_MARKETS:
+                    continue
+                odds = p["price"] or p["fair_odds"]
+                if not odds or not lo <= odds <= hi or p["prob"] < pmin:
+                    continue
+                if name == "yüksek" and require_price and not p["price"]:
+                    continue  # değer ancak gerçek oranla ölçülür
+                if p["edge"] is not None and p["edge"] < emin:
+                    continue
+                score = p["prob"] if sort == "prob" else (p["edge"] if p["edge"] is not None else p["prob"] - 0.6)
+                cands.append((score, lg, m, p))
+        cands.sort(key=lambda x: -x[0])
+        picked = []
+        for _, lg, m, p in cands:
+            if m["id"] in used:
+                continue
+            used.add(m["id"])
+            picked.append({"league": lg, "match": {k: m[k] for k in ("id", "home", "away", "time")},
+                           "pick": {**p, "fair": p["fair_odds"]}, "tier": name})
+            if len(picked) >= per_tier:
+                break
+        out[name] = {"desc": desc, "range": [lo, hi], "items": picked}
+    return out
