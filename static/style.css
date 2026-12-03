@@ -402,3 +402,5 @@ dialog::backdrop{background:#0b0d1266;backdrop-filter:blur(2px)}
 @media (prefers-reduced-motion:reduce){#slipBtn.bump{animation:none}}
 .add.added{background:var(--green-soft);border-color:var(--green);color:var(--green)}
 .add.added::after{content:" ✓"}
+.kpis.small4 b{font-size:clamp(20px,2vw,26px)}
+[hidden]{display:none!important}

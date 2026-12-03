@@ -69,3 +69,23 @@ def test_upload_csv(monkeypatch, tmp_path):
     assert {"div": "T1", "season": "2425"} in backtest.available()
     assert backtest.fetch_csv("T1", "2425").startswith("Div,")        # kayıtlı dosya, ağ yok
     assert c.post("/api/backtest/upload", content=b"a,b\n1,2\n").status_code == 400
+
+
+def test_api_football_source(monkeypatch, tmp_path):
+    from app import services
+    monkeypatch.setattr(backtest, "FD_CACHE", tmp_path / "fd")
+    calls = []
+    ms = backtest.parse_csv(season_csv("af"))
+    def fake(path, **kw):
+        calls.append(kw)
+        return [{"fixture": {"date": m["date"].strftime("%Y-%m-%dT18:00:00+00:00"), "status": {"short": "FT"}},
+                 "teams": {"home": {"name": m["home"]}, "away": {"name": m["away"]}},
+                 "goals": {"home": m["h"], "away": m["a"]}, "score": {"halftime": {"home": m["ht"][0], "away": m["ht"][1]}}}
+                for m in ms]
+    monkeypatch.setattr(services, "_af_get", fake)
+    r = backtest.run("T1", ["2324"], source="af")
+    assert calls == [{"league": 203, "season": 2023}]
+    assert r["model"]["n"] > 200 and 0.3 < r["model"]["acc"] < 0.8
+    assert all(s["n"] == 0 for s in r["strategies"])      # oran yok: kâr hesaplanmaz
+    backtest.run("T1", ["2324"], source="af")
+    assert len(calls) == 1                                  # bitmiş sezon bir kez indirilir

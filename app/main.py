@@ -587,7 +587,8 @@ def backtest_options():
     from . import backtest
     return {"leagues": [{"div": k, "country": c, "name": n} for k, (c, n) in backtest.DIVS.items()],
             "seasons": backtest.season_codes(6), "stakes": backtest.STAKE_SOURCES, "odds_to_div": backtest.ODDS_TO_DIV,
-            "saved": backtest.available(), "base": backtest.BASE}
+            "saved": backtest.available(), "base": backtest.BASE, "sources": backtest.SOURCES,
+            "has_football": bool(settings()["football_key"])}
 
 
 @app.post("/api/backtest/upload")
@@ -605,14 +606,21 @@ async def backtest_upload(request: Request):
 
 @app.get("/api/backtest")
 def run_backtest(div: str, seasons: str, stake: str = "avg", weight: float = 0.6, goals: bool = True,
-                 table: bool = True, form: bool = True, fs: float = 1.0, ts: float = 1.0):
+                 table: bool = True, form: bool = True, fs: float = 1.0, ts: float = 1.0, source: str = "fd"):
     """football-data.co.uk ücretsiz CSV'leriyle test. API kredisi harcamaz. Sakatlık geçmiş veride yoktur."""
     from . import backtest
     codes = [c for c in seasons.split(",") if c][:8]
     if div not in backtest.DIVS or not codes:
         raise HTTPException(400, "Lig ve en az bir sezon seçin.")
     crit = _crit(goals, table, form, False, fs, ts, 1.0)
-    res = backtest.run(div, codes, min(1.0, max(0.0, weight)), crit, stake if stake in backtest.STAKE_SOURCES else "avg")
+    if source == "af" and not settings()["football_key"]:
+        raise HTTPException(400, "API-Football kaynağı için Ayarlar'dan API-Football anahtarını girin.")
+    tok = services.ALLOW_LIVE.set(True)  # kullanıcının açıkça başlattığı test; sezon başına en fazla 1 istek
+    try:
+        res = backtest.run(div, codes, min(1.0, max(0.0, weight)), crit,
+                           stake if stake in backtest.STAKE_SOURCES else "avg", source=source if source in backtest.SOURCES else "fd")
+    finally:
+        services.ALLOW_LIVE.reset(tok)
     if not res["predicted"]:
         raise HTTPException(502, "; ".join(res["messages"]) or "Seçilen sezonlarda tahmin edilecek maç bulunamadı.")
     return res

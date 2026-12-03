@@ -124,10 +124,11 @@
     <section id="tab-backtest" class="tab">
       <div class="card crithead">
         <h2>Geriye dönük test</h2>
-        <p class="hint">Model, seçtiğiniz sezonların her maçını yalnızca o güne kadar oynanmış maçları bilerek tahmin eder; sonra gerçek sonuçla karşılaştırılır. Veri football-data.co.uk'tan ücretsiz indirilir, API kredisi harcamaz. Sakatlık verisi geçmişte olmadığı için bu testte kullanılmaz.</p>
+        <p class="hint">Model, seçtiğiniz sezonların her maçını yalnızca o güne kadar oynanmış maçları bilerek tahmin eder; sonra gerçek sonuçla karşılaştırılır. Oranlı test için football-data.co.uk dosyaları, oransız isabet testi için API-Football kullanılır. Sakatlık verisi geçmişte olmadığı için bu testte kullanılmaz.</p>
         <div class="grid2 btctl">
+          <label>Veri kaynağı<select id="btSrc"></select></label>
           <label>Lig<select id="btDiv"></select></label>
-          <label>Yatırım oranı<select id="btStake"></select></label>
+          <label id="btStakeL">Yatırım oranı<select id="btStake"></select></label>
         </div>
         <div class="crit-row"><span class="lab">Sezonlar</span><div class="checks" id="btSeasons"></div></div>
         <div class="critsum"><span class="lab">Kriterler</span><span id="btCrit"></span><button class="btn small soft" data-tab="criteria">Değiştir</button></div>

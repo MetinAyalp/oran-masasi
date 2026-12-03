@@ -41,6 +41,50 @@ ODDS_TO_DIV = {
     "soccer_belgium_first_div": "B1", "soccer_spl": "SC0", "soccer_greece_super_league": "G1",
 }
 STAKE_SOURCES = {"avg": "Piyasa ortalaması", "pin": "Pinnacle", "max": "En iyi oran"}
+SOURCES = {"fd": "football-data.co.uk (oranlı)", "af": "API-Football (oransız, sezon başına 1 istek)"}
+AF_IDS = {"T1": 203, "E0": 39, "E1": 40, "SP1": 140, "SP2": 141, "D1": 78, "D2": 79, "I1": 135, "I2": 136,
+          "F1": 61, "F2": 62, "N1": 88, "P1": 94, "B1": 144, "SC0": 179, "G1": 197}
+
+
+def fetch_af(div: str, season: str) -> list[dict]:
+    """API-Football'dan bir sezonun bitmiş maçları (oransız). Bitmiş sezon bir kez, süren sezon 12 saatte bir istenir."""
+    import json
+    from . import services
+    FD_CACHE.mkdir(parents=True, exist_ok=True)
+    p = FD_CACHE / f"af_{season}_{div}.json"
+    current = season == season_codes(1)[0]["code"]
+    if p.exists() and (not current or time.time() - p.stat().st_mtime < 12 * 3600):
+        raw = json.loads(p.read_text("utf-8"))
+    else:
+        year = 2000 + int(season[:2])
+        try:
+            raw = services._af_get("/fixtures", league=AF_IDS[div], season=year)
+        except ServiceError as e:
+            if p.exists():
+                raw = json.loads(p.read_text("utf-8"))
+            else:
+                raise ServiceError(f"API-Football {year}-{(year + 1) % 100:02d}: {e}")
+        else:
+            p.write_text(json.dumps(raw), "utf-8")
+    out = []
+    for f in raw:
+        st = (f.get("fixture", {}).get("status", {}) or {}).get("short")
+        g, ht = f.get("goals", {}), (f.get("score", {}) or {}).get("halftime") or {}
+        if st not in ("FT", "AET", "PEN") or g.get("home") is None:
+            continue
+        try:
+            dt = datetime.fromisoformat(f["fixture"]["date"].replace("Z", "+00:00")).replace(tzinfo=None)
+        except (KeyError, ValueError):
+            continue
+        out.append({"date": dt, "home": f["teams"]["home"]["name"], "away": f["teams"]["away"]["name"],
+                    "h": int(g["home"]), "a": int(g["away"]),
+                    "ht": (int(ht["home"]), int(ht["away"])) if ht.get("home") is not None else None,
+                    "odds": {k: None for k in ("pin", "avg", "max", "b365", "pin_c", "avg_c")},
+                    "ou": {k: [None, None] for k in ("pin", "avg", "max", "b365")}})
+    out.sort(key=lambda x: x["date"])
+    if not out:
+        raise ServiceError(f"{season[:2]}/{season[2:]} sezonu için bitmiş maç bulunamadı (ücretsiz plan bu sezonu kapsamıyor olabilir).")
+    return out
 
 
 def season_codes(n: int = 6) -> list[dict]:
@@ -253,15 +297,19 @@ def _new_stat():
 
 
 def run(div: str, seasons: list[str], weight: float = 0.6, crit: dict | None = None, stake: str = "avg",
-        warmup: int = 4) -> dict:
+        warmup: int = 4, source: str = "fd") -> dict:
     crit = crit or make_crit()
+    if source == "af":
+        crit = {**crit, "goals": True}  # oransız veride gol beklentisi ancak istatistikten gelir
+    mm = {"n": 0, "ll": 0.0, "hit": 0, "home": 0, "draw": 0, "ou_hit": 0,
+          "bands": {b: [0, 0] for b in ("40-50", "50-60", "60-70", "70+")}}
     stats = {k: _new_stat() for k, *_ in STRATS}
     calib = {"1X2": [[0, 0.0, 0] for _ in range(10)], "Ü2.5": [[0, 0.0, 0] for _ in range(10)]}
     rows_ll = []  # (piyasa olasılıkları, model olasılıkları, sonuç indeksi)
     per_season, skipped, total, messages = [], 0, 0, []
     for season in sorted(seasons):
         try:
-            matches = parse_csv(fetch_csv(div, season))
+            matches = fetch_af(div, season) if source == "af" else parse_csv(fetch_csv(div, season))
         except ServiceError as e:
             messages.append(str(e))
             continue
@@ -285,6 +333,19 @@ def run(div: str, seasons: list[str], weight: float = 0.6, crit: dict | None = N
                 skipped += 1
                 continue
             outcome = 0 if m["h"] > m["a"] else 1 if m["h"] == m["a"] else 2
+            fin = res["final"]["h2h"]
+            top = max(range(3), key=lambda i: fin[i])
+            mm["n"] += 1
+            mm["ll"] -= math.log(max(fin[outcome], 1e-6))
+            mm["hit"] += int(top == outcome)
+            mm["home"] += int(outcome == 0)
+            mm["draw"] += int(outcome == 1)
+            mm["ou_hit"] += int((res["final"]["totals"][0] >= 0.5) == (m["h"] + m["a"] > 2.5))
+            pmax = fin[top]
+            band = "70+" if pmax >= .7 else "60-70" if pmax >= .6 else "50-60" if pmax >= .5 else "40-50" if pmax >= .4 else None
+            if band:
+                mm["bands"][band][0] += 1
+                mm["bands"][band][1] += int(top == outcome)
             mk = res["market"].get("h2h", {}).get("fair")
             if mk:
                 rows_ll.append((mk, res["poisson"]["h2h"], outcome))
@@ -347,6 +408,12 @@ def run(div: str, seasons: list[str], weight: float = 0.6, crit: dict | None = N
         "calibration": {k: [{"lo": i / 10, "n": c[0], "pred": c[1] / c[0] if c[0] else None,
                              "actual": c[2] / c[0] if c[0] else None} for i, c in enumerate(v)] for k, v in calib.items()},
         "weights": weight_scan(rows_ll),
+        "source": source, "source_name": SOURCES.get(source, source),
+        "model": {"n": mm["n"], "logloss": round(mm["ll"] / mm["n"], 4) if mm["n"] else None,
+                  "acc": mm["hit"] / mm["n"] if mm["n"] else None, "ou_acc": mm["ou_hit"] / mm["n"] if mm["n"] else None,
+                  "home_rate": mm["home"] / mm["n"] if mm["n"] else None, "draw_rate": mm["draw"] / mm["n"] if mm["n"] else None,
+                  "uniform_logloss": round(math.log(3), 4),
+                  "bands": [{"band": k, "n": v[0], "hit": v[1] / v[0] if v[0] else None} for k, v in mm["bands"].items()]},
     }
 
 

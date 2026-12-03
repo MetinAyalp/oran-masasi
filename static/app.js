@@ -777,6 +777,9 @@ async function initBacktest() {
   try { S.btOpt = await api('/api/backtest/options'); } catch (e) { $('#btOut').innerHTML = `<p class="warn err">${esc(e.message)}</p>`; return; }
   const o = S.btOpt, saved = store.get('bt', {});
   const focusDiv = S.focus && o.odds_to_div[S.focus];
+  $('#btSrc').innerHTML = Object.entries(o.sources).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('');
+  $('#btSrc').value = saved.source || (o.has_football ? 'af' : 'fd');
+  btSrcUI();
   $('#btDiv').innerHTML = o.leagues.map(l => `<option value="${esc(l.div)}">${esc(l.country)} · ${esc(l.name)}</option>`).join('');
   $('#btDiv').value = focusDiv || saved.div || 'T1';
   $('#btStake').innerHTML = Object.entries(o.stakes).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('');
@@ -784,6 +787,11 @@ async function initBacktest() {
   const def = saved.seasons || o.seasons.slice(1, 3).map(x => x.code);
   renderBtLinks();
   $('#btSeasons').innerHTML = o.seasons.map(x => `<label><input type="checkbox" value="${esc(x.code)}" ${def.includes(x.code) ? 'checked' : ''}> ${esc(x.label)}${x.current ? ' (sürüyor)' : ''}</label>`).join('');
+}
+function btSrcUI() {
+  const af = $('#btSrc').value === 'af';
+  $('#btStakeL').hidden = af; $('.btup').hidden = af;
+  $('#btNote').textContent = af ? 'API-Football: sezon başına 1 istek, bitmiş sezonlar bir kez indirilip saklanır. Geçmiş oranlar olmadığı için kâr değil isabet ölçülür. Ücretsiz plan yalnızca bazı sezonları kapsayabilir.' : '';
 }
 function renderBtLinks() {
   const o = S.btOpt; if (!o) return;
@@ -807,10 +815,10 @@ async function uploadCsv(files) {
 }
 function renderBtCrit() { const el = $('#btCrit'); if (el) el.innerHTML = $('#critSum').innerHTML.replace(/<span class="ctag">Sakatlık<\/span>/, ''); }
 async function runBacktest() {
-  const div = $('#btDiv').value, stake = $('#btStake').value, seasons = $$('#btSeasons input:checked').map(i => i.value);
+  const div = $('#btDiv').value, stake = $('#btStake').value, seasons = $$('#btSeasons input:checked').map(i => i.value), source = $('#btSrc').value;
   if (!seasons.length) { toast('En az bir sezon seçin.'); return; }
-  store.set('bt', {div, stake, seasons});
-  const c = S.crit, q = new URLSearchParams({div, stake, seasons: seasons.join(','), weight: effW(), goals: c.goals, table: c.table, form: c.form, fs: c.fs, ts: c.ts});
+  store.set('bt', {div, stake, seasons, source});
+  const c = S.crit, q = new URLSearchParams({div, stake, source, seasons: seasons.join(','), weight: effW(), goals: c.goals, table: c.table, form: c.form, fs: c.fs, ts: c.ts});
   $('#btOut').innerHTML = `<div class="card pad"><span class="spin"></span>Veri indiriliyor ve ${seasons.length} sezon tahmin ediliyor… İlk seferde birkaç saniye sürebilir.</div>`;
   $('#btRun').disabled = true;
   try { S.bt = await api('/api/backtest?' + q); renderBacktest(); }
@@ -825,8 +833,35 @@ function btVerdict(r) {
   if (pos.length) return `${pos.map(s => `${s.name} (${s.n} seçim, ROI +${pct(s.roi, 1)})`).join(', ')} bu ayarlarla kâr ederdi. Az seçimli sonuçlar şansa bağlı olabilir; birkaç sezonda tutarlı olup olmadığına bakın.`;
   return `Bu ayarlarla hiçbir strateji kâr etmezdi. En az zarar eden: ${st.sort((a, b) => b.roi - a.roi)[0].name} (ROI ${pct(st[0].roi, 1)}). Karşılaştırma için hep favoriye oynamak ROI ${pct(fav.roi, 1)} verirdi. Bahis şirketlerinin kâr payını yenmek zordur; kriterleri ve piyasa payını değiştirip tekrar deneyin.`;
 }
+function modelHtml(r) {
+  const m = r.model; if (!m || !m.n) return '';
+  const bands = m.bands.filter(b => b.n).map(b => `<tr><td>%${esc(b.band)}</td><td>${b.n}</td><td><b>${pct(b.hit, 1)}</b></td></tr>`).join('');
+  return `<div class="card pad"><h3>Modelin isabeti</h3>
+    <div class="kpis small4">
+      <div><span>Maç sonucu doğru</span><b>${pct(m.acc, 1)}</b><small>${m.n} maçta en olası sonuç</small></div>
+      <div><span>2.5 alt/üst doğru</span><b>${pct(m.ou_acc, 1)}</b><small>%50 üstü olan taraf</small></div>
+      <div><span>Hep ev sahibi deseydik</span><b>${pct(m.home_rate, 1)}</b><small>karşılaştırma</small></div>
+      <div><span>Log kaybı</span><b>${m.logloss?.toFixed(3) ?? '–'}</b><small>rastgele tahmin ${m.uniform_logloss.toFixed(3)}; düşük olan iyi</small></div>
+    </div>
+    ${bands ? `<h3 style="margin-top:14px">Model ne kadar emin olduğunda ne kadar tutuyor?</h3>
+      <div class="scroll"><table><thead><tr><th>Modelin en yüksek olasılığı</th><th>Maç</th><th>Gerçekte tutan</th></tr></thead><tbody>${bands}</tbody></table></div>
+      <p class="hint">Örneğin %60–70 satırında isabet %60–70 civarındaysa model doğru kalibre edilmiş demektir. Çok altındaysa model fazla iddialı.</p>` : ''}
+  </div>`;
+}
 function renderBacktest() {
   const r = S.bt, w = r.weights, cur = Math.round(r.weight * 100);
+  if (r.source === 'af') {
+    $('#btOut').innerHTML = `<div class="card pad bthead"><div><b>${esc(r.country)} · ${esc(r.league)}</b> · ${r.seasons.map(x => esc(x.season.slice(0, 2) + '/' + x.season.slice(2))).join(', ')} · ${r.matches} maç, ${r.predicted} tahmin</div>
+      <span class="muted">Kaynak: ${esc(r.source_name)} · her takımın ilk 4 maçı ısınma için atlandı</span>
+      ${r.messages.length ? `<p class="warn">${esc(r.messages.join(' · '))}</p>` : ''}
+      <p class="verdict">Bu kaynakta geçmiş oranlar olmadığı için kâr/zarar hesaplanamaz; burada istatistik modelinin ne kadar doğru tahmin ettiği ölçülür. Kâr testi için oranlı CSV dosyası gerekir.</p></div>
+      ${modelHtml(r)}
+      <div class="two">
+        <div class="card pad"><h3>Kalibrasyon: maç sonucu</h3><div class="fig calfig" id="btCal1"><svg></svg></div><p class="hint">Noktalar köşegene ne kadar yakınsa olasılıklar o kadar doğru.</p></div>
+        <div class="card pad"><h3>Kalibrasyon: 2.5 üst</h3><div class="fig calfig" id="btCal2"><svg></svg></div></div>
+      </div><div id="btCurve" hidden><svg></svg></div>`;
+    drawBt(); return;
+  }
   const rows = r.strategies.map((s, i) => `<tr><td><i class="dot" style="background:var(${BT_COLORS[i]})"></i>${esc(s.name)}<small>${esc(s.desc)}</small></td>
     <td>${s.n}</td><td>${pct(s.hit, 1)}</td><td>${pct(s.expected_hit, 1)}</td><td>${s.avg_odds ? s.avg_odds.toFixed(2) : '–'}</td>
     <td class="${s.profit > 0 ? 'pos' : 'neg2'}">${s.profit > 0 ? '+' : ''}${s.profit.toFixed(1)}</td><td class="${(s.roi || 0) > 0 ? 'pos' : 'neg2'}">${s.roi == null ? '–' : (s.roi > 0 ? '+' : '') + pct(s.roi, 1)}</td></tr>`).join('');
@@ -839,6 +874,7 @@ function renderBacktest() {
     <div class="card tablecard scroll"><h3>Stratejiler</h3><table class="btt"><thead><tr><th>Strateji</th><th>Seçim</th><th>İsabet</th><th>Model beklentisi</th><th>Ort. oran</th><th>Kâr (birim)</th><th>ROI</th></tr></thead><tbody>${rows}</tbody></table>
       <p class="hint">İsabet model beklentisinden düşükse model fazla iddialı demektir. ROI, yatırılan her 1 birim için ortalama kâr ya da zarardır.</p></div>
     <div class="card pad"><h3>Kâr eğrisi</h3><div class="fig btfig" id="btCurve"><svg></svg></div></div>
+    ${modelHtml(r)}
     <div class="two">
       <div class="card pad"><h3>Kalibrasyon: maç sonucu</h3><div class="fig calfig" id="btCal1"><svg></svg></div><p class="hint">Noktalar köşegene ne kadar yakınsa olasılıklar o kadar doğru. Örneğin %60 dediğimiz sonuçlar gerçekten %60 civarında gerçekleşmeli.</p></div>
       <div class="card pad"><h3>Kalibrasyon: 2.5 üst</h3><div class="fig calfig" id="btCal2"><svg></svg></div></div>
@@ -978,6 +1014,7 @@ document.addEventListener('change', e => {
   else if (e.target.dataset?.cpno) cpCall(`/api/coupons/${e.target.dataset.cpno}`, 'PATCH', {iddaa_no: e.target.value.trim()});
   else if (e.target.id === 'btFile') { uploadCsv([...e.target.files]); e.target.value = ''; }
   else if (e.target.id === 'btDiv' || e.target.closest?.('#btSeasons')) renderBtLinks();
+  else if (e.target.id === 'btSrc') btSrcUI();
   else if (e.target.dataset?.crit) { S.crit[e.target.dataset.crit] = e.target.checked; renderCrit(); }
   else if (e.target.id === 'srcSel') { S.src = e.target.value; store.set('src', S.src); renderAll(); if (S.daily) runDaily(false); }
 });
