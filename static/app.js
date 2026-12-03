@@ -176,8 +176,8 @@ function dots(form) {
 function matchRow(L, m) {
   if (m.error) return `<div class="match"><div class="time">–</div><div class="teams"><div>${esc(m.home)}</div><div>${esc(m.away)}</div></div><div class="muted" style="grid-column:3/-1">${esc(m.error)}</div></div>`;
   const c = compute(m, S.w), [hm, day] = fmtTime(m.time), th = m.teams?.home, ta = m.teams?.away;
-  const s = c.sugg, open = S.open.has(m.id);
-  return `<div class="match ${open ? 'open' : ''}" data-open="${esc(m.id)}" tabindex="0">
+  const s = c.sugg;
+  return `<div class="match ${S.sel === m.id ? 'sel' : ''}" data-open="${esc(m.id)}" tabindex="0">
     <div class="time">${esc(hm)}<small>${esc(day)}</small></div>
     <div class="teams">
       <div><span class="rk">${th?.rank ?? ''}</span><span class="nm">${esc(m.home)}</span>${dots(th?.form)}</div>
@@ -188,37 +188,38 @@ function matchRow(L, m) {
     ${cell(c.picks[3], 'ou')}${cell(c.picks[4], 'ou')}
     <div class="sugg"><b class="${s.edge > 0 ? 'pos' : ''}">${esc(s.label)}</b>
       <span class="${s.edge > 0 ? 'pos' : 'neg'}">${s.edge > 0 ? 'Değer ' + pct(s.edge, 1) : 'En olası · ' + pct(s.prob)}</span></div>
-  </div>${open ? detail(L, m, c) : ''}`;
+  </div>`;
 }
 function detail(L, m, c) {
   const pm = m.poisson, mk = m.market;
   const rows = c.picks.filter(p => MAIN_MARKETS.has(p.market)).map(p => `<tr>
-    <td>${esc(p.label)}</td><td>${pct(p.mp, 1)}</td><td>${pct(p.pp, 1)}</td><td><b>${pct(p.prob, 1)}</b></td>
+    <td>${esc(p.label)}<small>${p.mp != null ? 'piyasa ' + pct(p.mp) + ' · ' : ''}${p.pp != null ? 'model ' + pct(p.pp) : ''}</small></td><td><b>${pct(p.prob, 1)}</b></td>
     <td>${odd(p.fair)}</td><td>${p.foreign ? odd(p.foreign) + '<span class="bk">' + esc(m.market.h2h || m.market.totals ? (bestName(m, p.code) || '') : '') + '</span>' : '–'}</td>
     <td><input class="myodd" type="number" step="0.01" min="1.01" inputmode="decimal" placeholder="–" aria-label="${esc(p.label)} iddaa oranı" data-my="${esc(m.id)}|${esc(p.code)}" value="${S.my[m.id + '|' + p.code] ?? ''}"></td>
     <td class="${p.edge > 0 ? 'pos' : 'neg'}">${p.edge == null ? '–' : (p.edge > 0 ? '+' : '') + pct(p.edge, 1)}</td>
-    <td><button class="add" data-add="${esc(m.id)}|${esc(p.code)}">Ekle</button></td></tr>`).join('');
+    <td><button class="add" data-add="${esc(m.id)}|${esc(p.code)}" title="Kupona ekle" aria-label="${esc(p.label)} kupona ekle">+</button></td></tr>`).join('');
   const max = Math.max(...pm.grid.flat());
   const heat = `<div class="heat"><span class="ax"></span>${[0,1,2,3,4,5].map(j => `<span class="ax">${j}</span>`).join('')}
-    ${pm.grid.map((r, i) => `<span class="ax">${i}</span>` + r.map((v, j) => `<span style="background:rgba(205,242,60,${(0.06 + 0.8 * v / max).toFixed(2)});color:${v / max > .55 ? '#14200a' : 'inherit'}" title="${i}-${j}: ${pct(v, 1)}">${(v * 100).toFixed(0)}</span>`).join('')).join('')}</div>`;
+    ${pm.grid.map((r, i) => `<span class="ax">${i}</span>` + r.map((v, j) => `<span style="background:rgba(45,91,255,${(0.05 + 0.75 * v / max).toFixed(2)});color:${v / max > .55 ? '#fff' : 'inherit'}" title="${i}-${j}: ${pct(v, 1)}">${(v * 100).toFixed(0)}</span>`).join('')).join('')}</div>`;
   const books = mk.bookmakers.map(b => `<tr><td>${esc(b.bookmaker)}</td><td>${odd(b.h2h?.[0])}</td><td>${odd(b.h2h?.[1])}</td><td>${odd(b.h2h?.[2])}</td>
     <td>${b.margin != null ? b.margin.toFixed(1) + '%' : '–'}</td><td>${b.totals?.[String(m.line)] ? odd(b.totals[String(m.line)][0]) + ' / ' + odd(b.totals[String(m.line)][1]) : '–'}</td></tr>`).join('');
   return `<div class="detail">
-    <div>
+    <div class="psec">
       <h3>Olasılıklar ve değer</h3>
-      <div class="scroll"><table class="picks"><thead><tr><th>Seçim</th><th>Piyasa</th><th>Model</th><th>Birleşik</th><th>Adil</th><th>Yabancı en iyi</th><th>iddaa oranı</th><th>Değer</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="scroll"><table class="ptab"><thead><tr><th>Seçim</th><th>Olasılık</th><th>Adil</th><th>Yabancı</th><th>iddaa</th><th>Değer</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
       <p class="hint">${pm.source === 'istatistik' ? `Birleşik olasılık = %${Math.round(c.we * 100)} piyasa + %${Math.round((1 - c.we) * 100)} Poisson modeli (ev/deplasman gol ortalamaları).` : 'Bu maç için takım istatistiği yok; model, oranlarla örtüşen gol beklentisinden türetildi.'} Değer = oran × olasılık − 1. iddaa oranını yazarsanız değer o orana göre hesaplanır.${S.src === 'iddaa' ? ' iddaa modundasınız: yabancı oranlar değer hesabında kullanılmıyor.' : ''}</p>
-      <h3 style="margin-top:14px">Bahis siteleri (${mk.count})</h3>
+    </div><div class="psec">
+      <h3>Bahis siteleri (${mk.count})</h3>
       <div class="scroll"><table><thead><tr><th>Site</th><th>1</th><th>X</th><th>2</th><th>Marj</th><th>${esc(m.line)} Ü / A</th></tr></thead><tbody>${books || '<tr><td colspan="6" class="muted">Oran yok</td></tr>'}</tbody></table></div>
     </div>
-    <div>
+    <div class="psec">
       <h3>Skor olasılıkları (%)</h3>
       <p class="hint">Satırlar ${esc(m.home)}, sütunlar ${esc(m.away)} golleri.</p>
       ${heat}
       <div class="xg"><span><b>${pm.lambda[0]}</b>ev gol beklentisi</span><span><b>${pm.lambda[1]}</b>deplasman</span><span><b>${pct(pm.btts)}</b>KG var</span></div>
       <p class="hint">En olası skorlar: ${pm.top_scores.slice(0, 3).map(s => `<button class="add" data-add="${esc(m.id)}|KS:${esc(s.score)}" title="Kupona ekle">${esc(s.score)} · ${pct(s.p, 1)}</button>`).join(' ')}</p>
       ${pm.htft ? htftGrid(m, pm) : ''}
-      <h3 style="margin-top:16px">Sakatlık, kadro ve API-Football tahmini</h3>
+      <h3 class="psec">Sakatlık, kadro ve API-Football tahmini</h3>
       <div class="extra" id="extra-${esc(m.id)}">${S.extra.has(m.id) ? extraHtml(S.extra.get(m.id)) : `<button class="btn small ghost" data-extra="${esc(L.league.key)}|${esc(m.id)}">Bilgileri getir</button>
         <p class="hint">API-Football'dan maç başına 2 istek harcar (maça 2 saatten az kaldıysa ilk 11'ler için 1 istek daha).</p>`}</div>
     </div>
@@ -236,9 +237,31 @@ function setMy(key, v) {
   if (n > 1) S.my[key] = Math.round(n * 100) / 100; else delete S.my[key];
   store.set('myOdds', S.my);
 }
+function findMatch(id) {
+  for (const k of S.order) { const L = S.loaded.get(k), m = L?.matches?.find(x => x.id === id); if (m) return {L, m}; }
+  return null;
+}
+function openPanel() { document.body.classList.add('panel-open'); }
+function closePanel() { document.body.classList.remove('panel-open'); }
+function renderPanel() {
+  const panel = $('#panel'); panel.classList.toggle('slipmode', S.pmode === 'slip');
+  $$('.panel-tabs [data-pmode]').forEach(b => b.classList.toggle('on', b.dataset.pmode === (S.pmode || 'match')));
+  const f = S.sel && findMatch(S.sel), el = $('#matchPanel');
+  if (!f) { el.innerHTML = '<div class="pempty"><div><b>Bir maç seçin</b>Listeden bir maça tıkladığınızda olasılıklar, skor tahmini, İY/MS ve sakatlık bilgisi burada açılır.</div></div>'; return; }
+  const {L, m} = f, c = compute(m, S.w);
+  if (!c) { el.innerHTML = `<p class="warn">${esc(m.error || 'Bu maç için veri yok')}</p>`; return; }
+  const [hm, day] = fmtTime(m.time), th = m.teams?.home, ta = m.teams?.away, s = c.sugg;
+  el.innerHTML = `<div class="phead"><span class="lg-name">${esc(L.league.name)} · ${esc(L.league.country)}</span>
+    <div class="vs"><div class="tm">${esc(m.home)}${th?.rank ? `<small>${th.rank}. sıra ${dots(th.form)}</small>` : ''}</div>
+      <div class="kick">${esc(hm)}<small>${esc(day)}</small></div>
+      <div class="tm">${esc(m.away)}${ta?.rank ? `<small>${ta.rank}. sıra ${dots(ta.form)}</small>` : ''}</div></div>
+    <div class="tipbox"><div><span>${s.edge > 0 ? 'Değerli seçim' : 'En olası seçim'}</span><b>${esc(s.label)}</b><span>olasılık ${pct(s.prob)}${s.edge > 0 ? ' · değer +' + pct(s.edge, 1) : ''}</span></div>
+      <div style="text-align:right"><div class="big">${odd(s.price || s.fair)}</div><button class="add" data-add="${esc(m.id)}|${esc(s.code)}">Kupona ekle</button></div></div></div>
+    ${detail(L, m, c)}`;
+}
 function htftGrid(m, pm) {
   const lab = {'1': 'Ev', 'X': 'Ber.', '2': 'Dep.'}, max = Math.max(...Object.values(pm.htft));
-  return `<h3 style="margin-top:16px">İlk yarı / maç sonucu</h3><p class="hint">Satır ilk yarı, sütun maç sonucu. İlk yarı 0.5 üst ${pct(pm.ht_over05)}, 1.5 üst ${pct(pm.ht_over15)}.</p>
+  return `<h3 class="psec">İlk yarı / maç sonucu</h3><p class="hint">Satır ilk yarı, sütun maç sonucu. İlk yarı 0.5 üst ${pct(pm.ht_over05)}, 1.5 üst ${pct(pm.ht_over15)}.</p>
     <div class="htft"><span></span>${'1X2'.split('').map(r => `<span class="ax">MS ${lab[r]}</span>`).join('')}
     ${'1X2'.split('').map(a => `<span class="ax">İY ${lab[a]}</span>` + '1X2'.split('').map(b => { const v = pm.htft[a + '/' + b] || 0;
       return `<button data-add="${esc(m.id)}|İYMS:${a}/${b}" title="${a}/${b} kupona ekle · adil oran ${odd(1 / v)}" style="background:rgba(111,182,255,${(0.08 + 0.7 * v / max).toFixed(2)})">${a}/${b}<b>${pct(v, 1)}</b></button>`; }).join('')).join('')}</div>`;
@@ -258,25 +281,25 @@ function extraHtml(x) {
 function renderMatches() {
   const el = $('#tab-matches');
   if (!S.order.length) {
-    el.innerHTML = `<div class="empty"><b>Bir lig seçin</b>Soldaki listeden lig seçtiğinizde maçlar, oranlar ve tahminler burada listelenir. Yıldızladığınız ligler her açılışta otomatik yüklenir.</div>`;
+    el.innerHTML = `<div class="empty card"><b>Bir lig seçin</b>Soldaki listeden lig seçtiğinizde maçlar, oranlar ve tahminler burada listelenir. Yıldızladığınız ligler her açılışta otomatik yüklenir.</div>`;
     return;
   }
   el.innerHTML = S.order.map(k => {
     const L = S.loaded.get(k), lg = L.league || {};
     const head = `<div class="lhead"><h2>${esc(lg.name)}</h2><span class="meta">${esc(lg.country)}${L.season && L.season !== 'demo' ? ' · ' + esc(L.season) + ' sezonu' : ''}${L.fetched ? ' · oranlar ' + ago(L.fetched) : ''}${L.matches ? ' · ' + L.matches.length + ' maç' : ''}</span>
       <button class="btn small ghost" data-refresh="${esc(k)}">Yenile</button><button class="btn small ghost" data-unload="${esc(k)}">Kaldır</button></div>`;
-    if (L.loading) return `<section class="league">${head}<p class="muted"><span class="spin"></span>Oranlar ve istatistikler yükleniyor…</p></section>`;
-    if (L.error) return `<section class="league">${head}<p class="warn err">${esc(L.error)}</p></section>`;
+    if (L.loading) return `<section class="league card">${head}<p class="muted pad"><span class="spin"></span>Oranlar ve istatistikler yükleniyor…</p></section>`;
+    if (L.error) return `<section class="league card">${head}<p class="warn err">${esc(L.error)}</p></section>`;
     const body = L.matches.length ? `<div class="mhead"><span>Saat</span><span>Maç</span><span>1</span><span>X</span><span>2</span><span></span><span>${esc(L.matches[0]?.line ?? 2.5)} Ü</span><span>${esc(L.matches[0]?.line ?? 2.5)} A</span><span>Öneri</span></div>`
       + L.matches.map(m => matchRow(L, m)).join('') : '<p class="muted">Bu ligde yakında oynanacak ve oranı açıklanmış maç yok.</p>';
-    return `<section class="league">${head}${L.warning ? `<p class="warn">${esc(L.warning)}</p>` : ''}${body}</section>`;
+    return `<section class="league card">${head}${L.warning ? `<p class="warn">${esc(L.warning)}</p>` : ''}${body}</section>`;
   }).join('');
 }
 
 // ------------------------------------------------------------ seçim tablosu
 function pickTable(rows, empty) {
-  if (!rows.length) return `<div class="empty"><b>Sonuç yok</b>${empty}</div>`;
-  return `<div class="scroll"><table class="picks"><thead><tr><th>Saat</th><th>Maç</th><th>Seçim</th><th>Olasılık</th><th>Adil oran</th><th>En iyi oran</th><th>Değer</th><th>¼ Kelly</th><th></th></tr></thead><tbody>
+  if (!rows.length) return `<div class="empty card"><b>Sonuç yok</b>${empty}</div>`;
+  return `<div class="card tablecard scroll"><table class="picks"><thead><tr><th>Saat</th><th>Maç</th><th>Seçim</th><th>Olasılık</th><th>Adil oran</th><th>En iyi oran</th><th>Değer</th><th>¼ Kelly</th><th></th></tr></thead><tbody>
   ${rows.map(({L, m, p}) => { const [hm, d] = fmtTime(m.time); return `<tr>
     <td>${esc(d)} ${esc(hm)}</td><td>${esc(m.home)} – ${esc(m.away)}<br><span class="muted">${esc(L.league.name)}</span></td>
     <td>${esc(p.label)}</td><td><b>${pct(p.prob, 1)}</b></td><td>${odd(p.fair)}</td>
@@ -348,12 +371,12 @@ function renderPresets() {
 // ------------------------------------------------------------ puan durumu
 function renderTable() {
   const el = $('#tab-table'), keys = S.order.filter(k => S.loaded.get(k)?.standings);
-  if (!keys.length) { el.innerHTML = '<div class="empty"><b>Puan durumu yok</b>Bir lig yükleyin. İstatistik servisine eşlenmemiş liglerde puan durumu gösterilemez.</div>'; return; }
+  if (!keys.length) { el.innerHTML = '<div class="empty card"><b>Puan durumu yok</b>Bir lig yükleyin. İstatistik servisine eşlenmemiş liglerde puan durumu gösterilemez.</div>'; return; }
   if (!keys.includes(S.tableKey)) S.tableKey = keys[0];
   const L = S.loaded.get(S.tableKey);
-  el.innerHTML = `<div class="row gap" style="margin:12px 0"><select id="tableSel" style="max-width:320px">${keys.map(k => `<option value="${esc(k)}" ${k === S.tableKey ? 'selected' : ''}>${esc(S.loaded.get(k).league.name)}</option>`).join('')}</select>
+  el.innerHTML = `<div class="bar"><select id="tableSel" style="max-width:320px">${keys.map(k => `<option value="${esc(k)}" ${k === S.tableKey ? 'selected' : ''}>${esc(S.loaded.get(k).league.name)}</option>`).join('')}</select>
     ${L.profile ? `<span class="muted">Lig ortalaması: ev ${L.profile.home_avg.toFixed(2)}, deplasman ${L.profile.away_avg.toFixed(2)} gol</span>` : ''}</div>`
-    + (L.standings.length ? `<div class="scroll"><table><thead><tr><th>#</th><th style="text-align:left">Takım</th><th>O</th><th>A</th><th>Y</th><th>Av</th><th>P</th><th>Form</th></tr></thead><tbody>
+    + (L.standings.length ? `<div class="card tablecard scroll"><table><thead><tr><th>#</th><th style="text-align:left">Takım</th><th>O</th><th>A</th><th>Y</th><th>Av</th><th>P</th><th>Form</th></tr></thead><tbody>
     ${L.standings.map(t => `<tr><td>${t.rank ?? ''}</td><td style="text-align:left">${esc(t.team)}</td><td>${t.played}</td><td>${t.gf}</td><td>${t.ga}</td><td>${t.gf - t.ga}</td><td><b>${t.points ?? ''}</b></td><td>${dots(t.form)}</td></tr>`).join('')}
     </tbody></table></div>` : `<p class="warn">${esc(L.warning || 'Bu lig için puan durumu yok.')}</p>`);
 }
@@ -384,11 +407,11 @@ async function track(f, source) {
   } catch {}
 }
 function renderSlip() {
-  $('#slipCount').textContent = S.slip.length;
+  $('#slipCount').textContent = S.slip.length; $('#slipCount2').textContent = S.slip.length;
   if (!S.slip.length) { $('#slipBody').innerHTML = '<p class="muted">Kupon boş. Maç ayrıntılarından ya da tahmin listelerinden seçim ekleyin.</p>'; return; }
   const odds = S.slip.reduce((a, s) => a * (s.price || s.fair), 1), prob = S.slip.reduce((a, s) => a * s.prob, 1);
   const stake = +store.get('stake', 100), ev = odds * prob - 1, noPrice = S.slip.some(s => !s.price);
-  $('#slipBody').innerHTML = S.slip.map((s, i) => `<div class="sel"><div><b>${esc(s.label)}</b><div class="m">${esc(s.match)} · ${esc(fmtTime(s.time).reverse().join(' '))}</div>
+  $('#slipBody').innerHTML = S.slip.map((s, i) => `<div class="sitem"><div><b>${esc(s.label)}</b><div class="m">${esc(s.match)} · ${esc(fmtTime(s.time).reverse().join(' '))}</div>
     <div class="m">Olasılık ${pct(s.prob, 1)}${s.bookmaker ? ' · ' + esc(s.bookmaker) : ' · adil oran'}</div></div>
     <div class="o">${odd(s.price || s.fair)}</div>
     <label class="slipodd">iddaa oranı<input type="number" step="0.01" min="1.01" inputmode="decimal" data-slipodd="${i}" value="${S.my[s.mid + '|' + s.code] ?? ''}" placeholder="yazın"></label>
@@ -423,7 +446,7 @@ async function runDaily(favs) {
   }
   const keys = S.order.filter(k => S.loaded.get(k)?.matches);
   const el = $('#dailyOut');
-  if (!keys.length) { el.innerHTML = '<div class="empty"><b>Önce lig yükleyin</b>Günün tahminleri yüklü liglerdeki maçlardan seçilir.</div>'; return; }
+  if (!keys.length) { el.innerHTML = '<div class="empty card"><b>Önce lig yükleyin</b>Günün tahminleri yüklü liglerdeki maçlardan seçilir.</div>'; return; }
   el.innerHTML = '<p class="muted"><span class="spin"></span>Tahminler hazırlanıyor…</p>';
   const rec = $('#dailyRecord').checked; store.set('dailyRecord', rec);
   try {
@@ -473,30 +496,32 @@ function renderHistory() {
     </div>
     <div class="fig" id="curve"><svg></svg></div>
     <div class="two">
-      <div><h3>Seviyeye göre</h3><div class="scroll"><table>${head}<tbody>${Object.entries(h.by_tier).map(([k, v]) => sumRow(TIER_NAMES[k] || (k === '—' ? 'Kupon / elle' : k), v)).join('') || '<tr><td colspan="7" class="muted">Kayıt yok</td></tr>'}</tbody></table></div></div>
-      <div><h3>Pazara göre</h3><div class="scroll"><table>${head}<tbody>${Object.entries(h.by_market).map(([k, v]) => sumRow(k, v)).join('') || '<tr><td colspan="7" class="muted">Kayıt yok</td></tr>'}</tbody></table></div></div>
+      <div class="card tablecard"><h3>Seviyeye göre</h3><div class="scroll"><table>${head}<tbody>${Object.entries(h.by_tier).map(([k, v]) => sumRow(TIER_NAMES[k] || (k === '—' ? 'Kupon / elle' : k), v)).join('') || '<tr><td colspan="7" class="muted">Kayıt yok</td></tr>'}</tbody></table></div></div>
+      <div class="card tablecard"><h3>Pazara göre</h3><div class="scroll"><table>${head}<tbody>${Object.entries(h.by_market).map(([k, v]) => sumRow(k, v)).join('') || '<tr><td colspan="7" class="muted">Kayıt yok</td></tr>'}</tbody></table></div></div>
     </div>
-    <h3>Kayıtlar</h3>
+    <div class="card tablecard"><h3>Kayıtlar</h3>
     <div class="scroll"><table class="recs"><thead><tr><th>Maç saati</th><th>Maç</th><th>Seçim</th><th>Oran</th><th>Olasılık</th><th>Kaynak</th><th>Skor</th><th>Durum</th><th></th></tr></thead><tbody>
     ${h.rows.slice(0, S.histShow || 40).map(r => { const [hm, d] = fmtTime(r.kickoff); return `<tr><td>${esc(d)} ${esc(hm)}</td><td>${esc(r.home)} – ${esc(r.away)}<br><span class="muted">${esc(r.league)}</span></td>
       <td>${esc(r.label)}</td><td>${odd(r.price || r.fair)}</td><td>${pct(r.prob)}</td><td>${esc(r.source)}${r.tier ? ' · ' + esc(TIER_NAMES[r.tier] || r.tier) : ''}</td>
       <td>${esc(r.score || '')}${r.ht_score ? ` <span class="muted">(İY ${esc(r.ht_score)})</span>` : ''}</td><td><span class="st s-${esc(r.status)}">${esc(stTxt[r.status] || r.status)}</span></td>
       <td>${r.status === 'bekliyor' ? `<button class="add" data-untrack="${esc(r.pid)}">Sil</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="9" class="muted">Henüz kayıt yok. Günün tahminleri ve kupona eklenen seçimler buraya kaydedilir.</td></tr>'}
-    </tbody></table></div>${h.rows.length > (S.histShow || 40) ? `<button class="btn ghost small" id="histMore" style="margin-top:10px">Daha fazla göster (${h.rows.length - (S.histShow || 40)} kayıt daha)</button>` : ''}`;
+    </tbody></table></div></div>${h.rows.length > (S.histShow || 40) ? `<button class="btn ghost small" id="histMore" style="margin-top:10px">Daha fazla göster (${h.rows.length - (S.histShow || 40)} kayıt daha)</button>` : ''}`;
   drawCurve();
 }
 function drawCurve() {
   const box = $('#curve'); if (!box || !S.hist) return;
   const svg = box.querySelector('svg'), pts = S.hist.curve, W = box.clientWidth, H = box.clientHeight;
-  if (!pts.length) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#8fa199">Sonuçlanan tahmin olunca kâr eğrisi burada çizilir</text>`; return; }
+  const cs = getComputedStyle(box), cv = n => cs.getPropertyValue(n).trim();
+  const MU = cv('--muted'), LN = cv('--line'), GR = cv('--green'), RD = cv('--red');
+  if (!pts.length) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="${MU}">Sonuçlanan tahmin olunca kâr eğrisi burada çizilir</text>`; return; }
   const P = {l: 44, r: 12, t: 16, b: 26}, vs = pts.map(p => p.v), lo = Math.min(0, ...vs), hi = Math.max(0, ...vs), span = (hi - lo) || 1;
   const x = i => P.l + (W - P.l - P.r) * (pts.length === 1 ? 1 : i / (pts.length - 1)), y = v => P.t + (H - P.t - P.b) * (1 - (v - lo) / span);
   const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(''), last = pts[pts.length - 1];
   const ticks = [lo, 0, hi].filter((v, i, a) => a.indexOf(v) === i);
-  svg.innerHTML = `${ticks.map(v => `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="${v === 0 ? '#8fa19966' : '#24302b'}"/><text x="${P.l - 6}" y="${y(v) + 4}" text-anchor="end" font-size="12" fill="#8fa199">${v.toFixed(1)}</text>`).join('')}
-    <path d="${line}" fill="none" stroke="${last.v >= 0 ? '#cdf23c' : '#ff6b5b'}" stroke-width="2.5" stroke-linejoin="round"/>
-    <circle cx="${x(pts.length - 1)}" cy="${y(last.v)}" r="4" fill="${last.v >= 0 ? '#cdf23c' : '#ff6b5b'}"/>
-    <text x="${P.l}" y="${H - 6}" font-size="12" fill="#8fa199">${esc(fmtTime(pts[0].t)[1])}</text><text x="${W - P.r}" y="${H - 6}" text-anchor="end" font-size="12" fill="#8fa199">${esc(fmtTime(last.t)[1])} · ${last.v >= 0 ? '+' : ''}${last.v.toFixed(2)} birim</text>`;
+  svg.innerHTML = `${ticks.map(v => `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="${v === 0 ? MU : LN}"/><text x="${P.l - 6}" y="${y(v) + 4}" text-anchor="end" font-size="12" fill="${MU}">${v.toFixed(1)}</text>`).join('')}
+    <path d="${line}" fill="none" stroke="${last.v >= 0 ? GR : RD}" stroke-width="2.5" stroke-linejoin="round"/>
+    <circle cx="${x(pts.length - 1)}" cy="${y(last.v)}" r="4" fill="${last.v >= 0 ? GR : RD}"/>
+    <text x="${P.l}" y="${H - 6}" font-size="12" fill="${MU}">${esc(fmtTime(pts[0].t)[1])}</text><text x="${W - P.r}" y="${H - 6}" text-anchor="end" font-size="12" fill="${MU}">${esc(fmtTime(last.t)[1])} · ${last.v >= 0 ? '+' : ''}${last.v.toFixed(2)} birim</text>`;
 }
 const curveObs = new ResizeObserver(() => drawCurve());
 
@@ -538,7 +563,7 @@ function setupAuto() {
 
 // ------------------------------------------------------------ genel
 function renderAll() {
-  renderLeagues(); renderMatches(); renderValue(); renderTable();
+  renderLeagues(); renderMatches(); renderValue(); renderTable(); renderPanel();
   if ($('#tab-builder').classList.contains('on')) runBuilder();
   renderSlip();
 }
@@ -564,8 +589,9 @@ document.addEventListener('click', async e => {
   else if (t.id === 'histMore') { S.histShow = (S.histShow || 40) + 100; renderHistory(); }
   else if (t.id === 'notifyPerm') askNotify();
   else if (d.daily) { const [i, j] = d.daily.split('|').map(Number); const it = S.daily.tiers[Object.keys(S.daily.tiers)[i]].items[j]; addSlip(it.match.id, it.pick.code); }
-  else if (d.open && !e.target.closest('.detail')) { S.open.has(d.open) ? S.open.delete(d.open) : S.open.add(d.open); renderMatches(); }
-  else if (t.id === 'addTop') { (S.lastTop || []).slice(0, 5).forEach(r => addSlip(r.m.id, r.p.code)); $('#slip').classList.add('on'); }
+  else if (d.open) { S.sel = d.open; S.pmode = 'match'; renderMatches(); renderPanel(); openPanel(); }
+  else if (d.pmode) { S.pmode = d.pmode; renderPanel(); }
+  else if (t.id === 'addTop') { (S.lastTop || []).slice(0, 5).forEach(r => addSlip(r.m.id, r.p.code)); S.pmode = 'slip'; renderPanel(); openPanel(); }
   else if (t.id === 'slipCopy') {
     const txt = S.slip.map(s => `${s.match}: ${s.label} @ ${odd(s.price || s.fair)}`).join('\n')
       + `\nToplam oran: ${S.slip.reduce((a, s) => a * (s.price || s.fair), 1).toFixed(2)}`;
@@ -581,7 +607,7 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'tableSel') { S.tableKey = e.target.value; renderTable(); }
-  else if (e.target.dataset?.my) { setMy(e.target.dataset.my, e.target.value); renderMatches(); renderValue(); toast(e.target.value ? 'iddaa oranı kaydedildi, değer yeniden hesaplandı' : 'iddaa oranı silindi'); }
+  else if (e.target.dataset?.my) { setMy(e.target.dataset.my, e.target.value); renderMatches(); renderValue(); renderPanel(); toast(e.target.value ? 'iddaa oranı kaydedildi, değer yeniden hesaplandı' : 'iddaa oranı silindi'); }
   else if (e.target.dataset?.slipodd != null) {
     const s = S.slip[+e.target.dataset.slipodd]; setMy(s.mid + '|' + s.code, e.target.value);
     s.price = S.my[s.mid + '|' + s.code] || null; s.bookmaker = s.price ? 'iddaa (sizin)' : null;
@@ -623,8 +649,10 @@ $('#presetSave').addEventListener('click', () => {
 $('#presetSel').addEventListener('change', e => { const c = S.presets[e.target.value]; if (c) { writeCrit(c); runBuilder(); } });
 $('#presetDel').addEventListener('click', () => { const n = $('#presetSel').value; if (n) { delete S.presets[n]; store.set('presets', S.presets); renderPresets(); } });
 
-$('#slipBtn').addEventListener('click', () => $('#slip').classList.toggle('on'));
-$('#slipClose').addEventListener('click', () => $('#slip').classList.remove('on'));
+$('#slipBtn').addEventListener('click', () => { S.pmode = 'slip'; renderPanel(); openPanel(); });
+$('#slipClose').addEventListener('click', closePanel);
+$('#scrim').addEventListener('click', closePanel);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); });
 
 $('#setBtn').addEventListener('click', () => {
   const s = S.status || {}, f = $('#setForm');
