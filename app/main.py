@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from . import demo, services, store
 from .leagues import describe, make_matcher
-from .model import analyse, daily_picks, league_profile
+from .model import analyse, daily_picks, league_profile, make_crit
 from .services import QUOTA, ServiceError, cached, settings
 
 app = FastAPI(title="Oran Masası")
@@ -117,7 +117,7 @@ def _injuries(key: str, info: dict, events: list, season):
                     {"name": i["player"]["name"], "type": i["player"]["type"], "reason": i["player"]["reason"]})
     else:
         s = settings()
-        if not (s["injuries"] and s["football_key"] and info["af_id"] and season):
+        if not (s["football_key"] and info["af_id"] and season):
             return None, None
         now = _now()
         days = sorted({e["commence_time"][:10] for e in events
@@ -140,7 +140,8 @@ def _injuries(key: str, info: dict, events: list, season):
     return lookup, None
 
 
-def analyse_league(key: str, refresh: bool = False, weight: float = 0.6, events=None) -> dict:
+def analyse_league(key: str, refresh: bool = False, weight: float = 0.6, events=None, crit=None) -> dict:
+    crit = crit or make_crit()
     s = settings()
     if events is not None:
         fetched, title = time.time(), demo.DEMO_LEAGUES.get(key, (key,))[0]
@@ -161,10 +162,10 @@ def analyse_league(key: str, refresh: bool = False, weight: float = 0.6, events=
     prof = league_profile(st) if st else None
     matcher = make_matcher(st) if st else None
     weight = min(1.0, max(0.0, weight))
-    inj, inj_note = _injuries(key, info, events, season)
+    inj, inj_note = _injuries(key, info, events, season) if crit["injuries"] else (None, None)
     if inj_note and not warning:
         warning = inj_note
-    matches = [analyse(e, {"ok": True} if st else None, prof, matcher, weight, inj) for e in events]
+    matches = [analyse(e, {"ok": True} if st else None, prof, matcher, weight, inj, crit) for e in events]
     unmatched = sum(1 for m in matches if m.get("poisson", {}).get("source") == "oran") if st else 0
     if st and unmatched:
         warning = f"{unmatched} maçta takım adı puan tablosuyla eşleşmedi; bu maçlarda oran modeli kullanıldı."
@@ -174,13 +175,19 @@ def analyse_league(key: str, refresh: bool = False, weight: float = 0.6, events=
         "standings": [{"rank": t.get("rank"), "team": t["team"]["name"], "played": t["all"]["played"],
                        "gf": t["all"]["goals"]["for"], "ga": t["all"]["goals"]["against"],
                        "points": t.get("points"), "form": t.get("form")} for t in st],
-        "quota": QUOTA,
+        "quota": QUOTA, "criteria": crit,
     }
 
 
+def _crit(goals: bool = True, table: bool = True, form: bool = True, injuries: bool = False,
+          fs: float = 1.0, ts: float = 1.0, inj_s: float = 1.0):
+    return make_crit(goals=goals, table=table, form=form, injuries=injuries, fs=fs, ts=ts, **{"is": inj_s})
+
+
 @app.get("/api/league/{key}")
-def league(key: str, refresh: bool = False, weight: float = 0.6):
-    return analyse_league(key, refresh, weight)
+def league(key: str, refresh: bool = False, weight: float = 0.6, goals: bool = True, table: bool = True,
+           form: bool = True, injuries: bool = False, fs: float = 1.0, ts: float = 1.0, inj_s: float = 1.0):
+    return analyse_league(key, refresh, weight, crit=_crit(goals, table, form, injuries, fs, ts, inj_s))
 
 
 # ---------------------------------------------------------------- günün tahminleri
@@ -196,12 +203,15 @@ def _record_items(items, source):
 
 
 @app.get("/api/daily")
-def daily(keys: str, weight: float = 0.6, hours: int = 24, record: bool = True, foreign: bool = True):
+def daily(keys: str, weight: float = 0.6, hours: int = 24, record: bool = True, foreign: bool = True,
+          goals: bool = True, table: bool = True, form: bool = True, injuries: bool = False,
+          fs: float = 1.0, ts: float = 1.0, inj_s: float = 1.0):
+    crit = _crit(goals, table, form, injuries, fs, ts, inj_s)
     store.use(services.demo_mode())
     now, rows, errors = _now(), [], []
     for key in [k for k in keys.split(",") if k][:40]:
         try:
-            L = analyse_league(key, False, weight)
+            L = analyse_league(key, False, weight, crit=crit)
         except HTTPException as e:
             errors.append(f"{key}: {e.detail}")
             continue

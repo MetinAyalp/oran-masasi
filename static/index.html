@@ -21,6 +21,7 @@
     <button role="tab" data-tab="value">Değerli oranlar</button>
     <button role="tab" data-tab="builder">Tahmin oluştur</button>
     <button role="tab" data-tab="history">Başarı</button>
+    <button role="tab" data-tab="criteria">Hesaplama kriterleri</button>
     <button role="tab" data-tab="table">Puan durumu</button>
   </nav>
   <div class="top-right">
@@ -49,13 +50,12 @@
 
   <main class="main">
     <div class="toolbar card">
-      <label class="tool">Piyasa ağırlığı
-        <span class="range"><input type="range" id="weight" min="0" max="100" step="5" value="60"><output id="weightOut">%60</output></span></label>
+      <div class="critsum"><span class="lab">Kriterler</span><span id="critSum"></span>
+        <button class="btn small soft" data-tab="criteria">Değiştir</button></div>
       <label class="tool">Oran kaynağı
         <select id="srcSel">
           <option value="yabanci">Yabancı siteler (en iyi oran)</option>
           <option value="iddaa">iddaa (benim yazdığım oranlar)</option></select></label>
-      <span class="hint">Ağırlığın kalanı istatistik modeline gider. iddaa modunda değer yalnızca sizin yazdığınız oranlarla hesaplanır.</span>
     </div>
 
     <section id="tab-daily" class="tab">
@@ -118,6 +118,19 @@
     </section>
 
     <section id="tab-table" class="tab"></section>
+
+    <section id="tab-criteria" class="tab">
+      <div class="card crithead">
+        <h2>Hesaplama kriterleri</h2>
+        <p class="hint">Tahminlerde hangi verilerin kullanılacağını ve ne kadar etkili olacağını seçin. Yalnızca sakatlık kriteri fazladan API isteği harcar; diğerleri zaten indirilmiş verilerle çalışır.</p>
+      </div>
+      <div class="critlist" id="critList"></div>
+      <div class="bar">
+        <button class="btn" id="critApply">Uygula ve tahminleri yenile</button>
+        <button class="btn soft" id="critReset">Varsayılana dön</button>
+        <span class="hint" id="critNote"></span>
+      </div>
+    </section>
     <footer class="foot">Tahminler olasılık hesabıdır, kazanç garantisi vermez. Bahis risk içerir; kaybetmeyi göze alabileceğiniz tutarla oynayın.</footer>
   </main>
 
@@ -149,7 +162,6 @@
       <label>Oran kredisi koruma sınırı<input type="number" name="odds_reserve" min="0"></label>
       <label>API-Football günlük koruma sınırı<input type="number" name="football_reserve" min="0"></label>
     </div>
-    <label class="inline"><input type="checkbox" name="injuries"> Sakatlık ve cezaları modele kat (lig başına günde en fazla 2 API-Football isteği)</label>
     <p class="hint">Kalan kredi koruma sınırına inince uygulama yeni istek atmaz, önbellekteki son verileri gösterir. Bir ligin oranları bölge başına 2 kredi harcar; lig listesi ücretsizdir. "Yenile" önbelleği atlar ve kredi harcar.</p>
     <div class="row gap end"><button class="btn soft" value="cancel">Vazgeç</button><button class="btn" id="setSave" value="default">Kaydet</button></div>
   </form>

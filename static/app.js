@@ -12,6 +12,7 @@ const store = {
 
 const S = {
   leagues: [], loaded: new Map(), order: [], open: new Set(), tableKey: null,
+  crit: Object.assign({market: true, goals: true, table: true, form: true, injuries: false, fs: 1, ts: 1, is: 1}, store.get('crit2', {})),
   my: store.get('myOdds', {}), src: store.get('src', 'yabanci'),
   extra: new Map(), daily: null, hist: null, seenValue: new Set(store.get('seen', [])),
   w: store.get('w', 0.6), favs: new Set(store.get('favs', [])), slip: store.get('slip', []),
@@ -49,7 +50,8 @@ function ago(t) {
 // ------------------------------------------------------------ model (istemci tarafında yeniden harmanlama)
 function compute(m, w) {
   if (m.error) return null;
-  const mk = m.market, pm = m.poisson, we = pm.source === 'istatistik' ? w : 1;
+  const mk = m.market, pm = m.poisson;
+  const we = !S.crit.market ? 0 : (pm.source === 'istatistik' || m.adjusted) ? w : 1;
   const bl = (a, b) => a == null ? b : b == null ? a : we * a + (1 - we) * b;
   const mh = mk.h2h?.fair, h2h = [0, 1, 2].map(i => bl(mh?.[i], pm.h2h[i]));
   const mo = mk.totals?.fair?.[0], over = bl(mo, pm.over);
@@ -172,7 +174,7 @@ async function loadLeague(key, refresh = false) {
   if (!S.tableKey) S.tableKey = key;
   renderLeagues(); renderMatches();
   try {
-    const js = await api(`/api/league/${encodeURIComponent(key)}${refresh ? '?refresh=true' : ''}`);
+    const js = await api(`/api/league/${encodeURIComponent(key)}?${critQS()}${refresh ? '&refresh=true' : ''}`);
     S.loaded.set(key, js);
     renderChips(js.quota);
   } catch (e) {
@@ -287,8 +289,9 @@ function renderPanel() {
 }
 function whyHtml(m, c) {
   const why = m.why || [], s = c.sugg, p = c.h2h;
-  const blend = m.poisson.source === 'istatistik'
-    ? `Son olasılık = %${Math.round(c.we * 100)} piyasa + %${Math.round((1 - c.we) * 100)} istatistik modeli (yukarıdaki kaydırıcıyla değişir): ev ${pct(p[0])}, beraberlik ${pct(p[1])}, deplasman ${pct(p[2])}.`
+  const blend = c.we > 0 && c.we < 1
+    ? `Son olasılık = %${Math.round(c.we * 100)} piyasa + %${Math.round((1 - c.we) * 100)} model (Hesaplama kriterleri ekranından değişir): ev ${pct(p[0])}, beraberlik ${pct(p[1])}, deplasman ${pct(p[2])}.`
+    : c.we === 0 ? `Son olasılık yalnızca modelden (piyasa kriteri kapalı): ev ${pct(p[0])}, beraberlik ${pct(p[1])}, deplasman ${pct(p[2])}.`
     : `Son olasılık oranlardan: ev ${pct(p[0])}, beraberlik ${pct(p[1])}, deplasman ${pct(p[2])}.`;
   const reason = s.price
     ? `${esc(s.label)} seçildi: olasılık ${pct(s.prob, 1)} × oran ${odd(s.price)} = ${s.edge > 0 ? 'değer +' + pct(s.edge, 1) + ' (oran, olasılığın gerektirdiğinden yüksek)' : 'değer ' + pct(s.edge, 1)}.`
@@ -297,6 +300,55 @@ function whyHtml(m, c) {
     ${why.map(w => `<li><b>${esc(w.k)}</b><span>${esc(w.t)}</span></li>`).join('')}
     <li><b>Birleşim</b><span>${esc(blend)}</span></li>
     <li class="key"><b>Öneri</b><span>${reason}</span></li></ul></div>`;
+}
+const CRITS = [
+  {k: 'market', t: 'Piyasa (bahis oranları)', d: 'Bahis sitelerinin oranlarından kâr payı ayıklanarak bulunan olasılık. Sakatlık, kadro ve haberler oranlara zaten yansır.', cost: 'Ek istek yok', w: true},
+  {k: 'goals', t: 'Sezon gol ortalamaları', d: 'Ev sahibinin evde, deplasman takımının deplasmanda maç başına attığı ve yediği goller, lig ortalamasıyla karşılaştırılır. Kapalıysa gol beklentisi oranlardan türetilir.', cost: 'Ek istek yok'},
+  {k: 'table', t: 'Puan durumu', d: 'Maç başına alınan puan farkı. Puanı yüksek takımın gol beklentisi artar.', cost: 'Ek istek yok', s: 'ts'},
+  {k: 'form', t: 'Form (son 5 maç)', d: 'Son 5 maçta alınan puanlar. İyi formdaki takımın gol beklentisi artar, kötü formdakinin azalır.', cost: 'Ek istek yok', s: 'fs'},
+  {k: 'injuries', t: 'Sakatlık ve cezalar', d: 'Oynamayacak ve şüpheli oyuncular. Oyuncunun önemi dikkate alınmaz; her eksik oyuncu hücumu yaklaşık %2,5 zayıflatır.', cost: 'Lig başına günde en fazla 2 API-Football isteği', paid: true, s: 'is'},
+];
+function critQS() {
+  const c = S.crit;
+  return new URLSearchParams({goals: c.goals, table: c.table, form: c.form, injuries: c.injuries, fs: c.fs, ts: c.ts, inj_s: c.is, weight: effW()}).toString();
+}
+function effW() { return S.crit.market ? S.w : 0; }
+function renderCritSum() {
+  const c = S.crit, on = [];
+  if (c.market) on.push(c.goals || c.table || c.form || c.injuries ? `Piyasa %${Math.round(S.w * 100)}` : 'Piyasa');
+  if (c.goals) on.push('Sezon golleri');
+  if (c.table) on.push('Puan durumu');
+  if (c.form) on.push('Form');
+  if (c.injuries) on.push('Sakatlık');
+  $('#critSum').innerHTML = on.map(x => `<span class="ctag">${esc(x)}</span>`).join('');
+}
+function renderCrit() {
+  const c = S.crit;
+  $('#critList').innerHTML = CRITS.map(x => `<div class="card crit-item ${c[x.k] ? 'on' : ''}">
+    <label class="switch"><input type="checkbox" data-crit="${x.k}" ${c[x.k] ? 'checked' : ''}><span></span></label>
+    <div class="ci-body"><div class="ci-top"><b>${esc(x.t)}</b><span class="cost ${x.paid ? 'paid' : ''}">${esc(x.cost)}</span></div>
+      <p>${esc(x.d)}</p>
+      ${x.w ? `<label class="tool ${c.market ? '' : 'dis'}">Piyasanın payı <span class="range"><input type="range" min="0" max="100" step="5" data-critw value="${Math.round(S.w * 100)}"><output>%${Math.round(S.w * 100)}</output></span>
+        <span class="hint">Kalan %${100 - Math.round(S.w * 100)} istatistik modeline gider.</span></label>` : ''}
+      ${x.s ? `<label class="tool ${c[x.k] ? '' : 'dis'}">Etkisi <span class="range"><input type="range" min="0" max="200" step="25" data-crits="${x.s}" value="${Math.round(c[x.s] * 100)}"><output>%${Math.round(c[x.s] * 100)}</output></span>
+        <span class="hint">%100 önerilen etki, %200 iki katı.</span></label>` : ''}
+    </div></div>`).join('');
+  const ok = c.market || c.goals;
+  $('#critNote').textContent = ok ? (c.injuries ? 'Sakatlık açık: lig başına günde en fazla 2 API-Football isteği harcanır.' : 'Seçili kriterler fazladan API isteği harcamaz.')
+    : 'Piyasa ya da sezon gol ortalamalarından en az biri açık olmalı.';
+  $('#critApply').disabled = !ok;
+}
+async function applyCrit() {
+  store.set('crit2', S.crit); store.set('w', S.w);
+  renderCritSum();
+  const keys = [...S.order];
+  for (const k of keys) {
+    try { const js = await api(`/api/league/${encodeURIComponent(k)}?${critQS()}`); S.loaded.set(k, js); renderChips(js.quota); }
+    catch (e) { S.loaded.set(k, {error: e.message, league: S.loaded.get(k)?.league || {key: k, name: k}}); }
+  }
+  S.daily = null; renderAll();
+  toast(keys.length ? 'Kriterler uygulandı, tahminler yeniden hesaplandı' : 'Kriterler kaydedildi');
+  switchTab('matches');
 }
 function htftGrid(m, pm) {
   const lab = {'1': 'Ev', 'X': 'Ber.', '2': 'Dep.'}, max = Math.max(...Object.values(pm.htft));
@@ -489,7 +541,7 @@ async function runDaily(favs) {
   el.innerHTML = '<p class="muted"><span class="spin"></span>Tahminler hazırlanıyor…</p>';
   const rec = $('#dailyRecord').checked; store.set('dailyRecord', rec);
   try {
-    S.daily = await api(`/api/daily?keys=${encodeURIComponent(keys.join(','))}&weight=${S.w}&record=${rec}&foreign=${S.src !== 'iddaa'}`);
+    S.daily = await api(`/api/daily?keys=${encodeURIComponent(keys.join(','))}&weight=${effW()}&record=${rec}&foreign=${S.src !== 'iddaa'}&${critQS()}`);
     renderDaily();
     if (S.daily.saved) { toast(`${S.daily.saved} yeni tahmin başarı takibine kaydedildi`); S.hist = null; }
   } catch (e) { el.innerHTML = `<p class="warn err">${esc(e.message)}</p>`; }
@@ -594,7 +646,7 @@ function setupAuto() {
   if (!min) return;
   autoTimer = setInterval(async () => {
     for (const k of [...S.order]) {
-      try { const js = await api(`/api/league/${encodeURIComponent(k)}`); S.loaded.set(k, js); renderChips(js.quota); } catch {}
+      try { const js = await api(`/api/league/${encodeURIComponent(k)}?${critQS()}`); S.loaded.set(k, js); renderChips(js.quota); } catch {}
     }
     renderAll(); checkValueAlerts();
   }, min * 60000);
@@ -630,6 +682,8 @@ document.addEventListener('click', async e => {
   else if (t.id === 'dailyFavs') runDaily(true);
   else if (t.id === 'histRefresh') loadHistory(true);
   else if (t.id === 'quotaBtn') refreshQuota(true);
+  else if (t.id === 'critApply') applyCrit();
+  else if (t.id === 'critReset') { S.crit = {market: true, goals: true, table: true, form: true, injuries: false, fs: 1, ts: 1, is: 1}; S.w = 0.6; renderCrit(); }
   else if (t.id === 'histMore') { S.histShow = (S.histShow || 40) + 100; renderHistory(); }
   else if (t.id === 'notifyPerm') askNotify();
   else if (d.daily) { const [i, j] = d.daily.split('|').map(Number); const it = S.daily.tiers[Object.keys(S.daily.tiers)[i]].items[j]; addSlip(it.match.id, it.pick.code); }
@@ -647,6 +701,9 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.dataset?.open) e.target.click();
 });
 document.addEventListener('input', e => {
+  if (e.target.dataset?.crits) { S.crit[e.target.dataset.crits] = e.target.value / 100; e.target.nextElementSibling.textContent = '%' + e.target.value; return; }
+  if (e.target.dataset?.critw != null) { S.w = e.target.value / 100; e.target.nextElementSibling.textContent = '%' + e.target.value;
+    const h = e.target.closest('label').querySelector('.hint'); if (h) h.textContent = `Kalan %${100 - +e.target.value} istatistik modeline gider.`; return; }
   if (e.target.id === 'stake') { store.set('stake', +e.target.value || 0); const keep = e.target.selectionStart; renderSlip(); const s = $('#stake'); s.focus(); try { s.setSelectionRange(keep, keep); } catch {} }
 });
 document.addEventListener('change', e => {
@@ -657,6 +714,7 @@ document.addEventListener('change', e => {
     s.price = S.my[s.mid + '|' + s.code] || null; s.bookmaker = s.price ? 'iddaa (sizin)' : null;
     store.set('slip', S.slip); renderSlip(); renderMatches();
   }
+  else if (e.target.dataset?.crit) { S.crit[e.target.dataset.crit] = e.target.checked; renderCrit(); }
   else if (e.target.id === 'srcSel') { S.src = e.target.value; store.set('src', S.src); renderAll(); if (S.daily) runDaily(false); }
 });
 
@@ -676,9 +734,7 @@ $('#loadFavs').addEventListener('click', async () => {
   if (!ks.length) { toast(S.favs.size ? 'Favori liglerin hepsi zaten yüklü.' : 'Önce lig adının yanındaki yıldızla favori ekleyin.'); return; }
   for (const k of ks) await loadLeague(k);
 });
-const wIn = $('#weight');
-wIn.value = Math.round(S.w * 100); $('#weightOut').textContent = '%' + wIn.value;
-wIn.addEventListener('input', () => { S.w = wIn.value / 100; $('#weightOut').textContent = '%' + wIn.value; store.set('w', S.w); renderMatches(); renderValue(); if ($('#tab-builder').classList.contains('on')) runBuilder(); });
+renderCritSum(); renderCrit();
 
 $('#mkChecks').innerHTML = MARKETS.map(([v, l, on]) => `<label><input type="checkbox" value="${esc(v)}" ${on ? 'checked' : ''}> ${esc(l)}</label>`).join('');
 const savedCrit = store.get('crit', null); if (savedCrit) try { writeCrit(savedCrit); } catch {}
@@ -711,15 +767,14 @@ $('#setBtn').addEventListener('click', () => {
   f.odds_key.value = s.odds_key || ''; f.football_key.value = s.football_key || '';
   f.regions.value = s.regions || 'eu'; f.odds_ttl.value = s.odds_ttl || 120; f.stats_ttl.value = s.stats_ttl || 12;
   f.odds_reserve.value = s.odds_reserve ?? 50; f.football_reserve.value = s.football_reserve ?? 10;
-  f.injuries.checked = s.injuries !== false;
+
   $('#setDlg').showModal();
 });
 $('#setForm').addEventListener('submit', async e => {
   if (e.submitter?.value !== 'default') return;
   const f = e.target, body = {odds_key: f.odds_key.value, football_key: f.football_key.value, regions: f.regions.value,
     odds_ttl: +f.odds_ttl.value || 120, stats_ttl: +f.stats_ttl.value || 12,
-    odds_reserve: +f.odds_reserve.value || 0, football_reserve: +f.football_reserve.value || 0,
-    injuries: f.injuries.checked};
+    odds_reserve: +f.odds_reserve.value || 0, football_reserve: +f.football_reserve.value || 0};
   try {
     S.status = await api('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
     renderChips(); toast('Ayarlar kaydedildi');

@@ -41,6 +41,8 @@ Anahtarları uygulamadaki **Ayarlar** penceresine girin. Anahtarlar bu klasörde
 
 ## Sekmeler
 
+- **Hesaplama kriterleri:** Tahminde hangi verilerin kullanılacağını seçersiniz: piyasa (bahis oranları) ve payı, sezon gol ortalamaları, puan durumu, form ve sakatlıklar. Her birinin etkisini %0–200 arasında ayarlayabilirsiniz. Sakatlık dışındakiler ek API isteği harcamaz; sakatlık varsayılan olarak kapalıdır.
+
 - **Günün tahminleri:** Yüklü liglerdeki yakın maçlardan üç seviyede seçim: güvenli (oran 1.20–1.65, olasılık en az %68), orta risk (1.65–2.40) ve yüksek oran (2.40–7.00, pozitif değer şartıyla). Her maçtan en fazla bir seçim alınır. Seçimler başarı takibine otomatik kaydedilir. Bu bölümde otomatik yenileme ve Mac bildirimi de açılabilir.
 - **Başarı:** Kaydedilen her tahminin sonucu maç bitince otomatik işlenir. İsabet oranı modelin beklediği oranla karşılaştırılır. Kâr, ROI ve kâr eğrisi seviyeye ve pazara göre ayrı ayrı gösterilir. Kayıtlar `data/oran.db` dosyasında tutulur.
 

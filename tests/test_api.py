@@ -43,7 +43,7 @@ def test_live_path(client):
     assert c.get("/api/status").json()["demo"] is False
     lg = c.get("/api/leagues").json()["leagues"]
     assert [l["key"] for l in lg] == ["soccer_epl", "soccer_egypt_premier"]
-    r = c.get("/api/league/soccer_epl").json()
+    r = c.get("/api/league/soccer_epl", params={"injuries": "true"}).json()
     assert r["season"] == 2026 and r["matches"]
     assert sum(m["poisson"]["source"] == "istatistik" for m in r["matches"]) >= len(r["matches"]) - 1
     ars = [m for m in r["matches"] if "Arsenal" in (m["home"], m["away"])]
@@ -89,3 +89,14 @@ def test_quota_endpoint(client):
     q = c.get("/api/quota", params={"refresh": "true"}).json()
     assert q["quota"]["football"]["remaining"] == "93" and q["quota"]["football"]["limit"] == "100"
     assert q["has"] == {"odds": True, "football": True}
+
+
+def test_criteria_change_model(client):
+    c, calls = client
+    base = c.get("/api/league/soccer_epl").json()["matches"]
+    n = calls["af"]
+    off = c.get("/api/league/soccer_epl", params={"goals": "false", "table": "false", "form": "false"}).json()["matches"]
+    assert calls["af"] == n  # kriter değiştirmek yeni istek harcamamalı (önbellek)
+    assert all(m["poisson"]["source"] == "oran" and not m["adjusted"] for m in off)
+    assert any(abs(a["poisson"]["lambda"][0] - b["poisson"]["lambda"][0]) > 0.01 for a, b in zip(base, off))
+    assert all(not any(w["k"] == "Sakatlık" for w in m["why"]) for m in base)  # varsayılan: sakatlık kapalı
