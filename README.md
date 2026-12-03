@@ -17,6 +17,12 @@ Uygulama, açılan Terminal penceresinde çalışır. Kapatmak için o pencereyi
 
 API anahtarı girmeden de çalışır; o durumda **demo verisi** gösterilir (gerçek oran değildir).
 
+## Veri modu (sağ üst)
+
+- **Demo:** Örnek veri. Hiç kredi harcamaz.
+- **Kayıtlı:** Daha önce çekilmiş gerçek veri. Hiç kredi harcamaz; test için bunu kullanın. Verisi olmayan bir lig açtığınızda "Bir kez canlı çek" düğmesi çıkar (yaklaşık 2 kredi), sonra o lig kayıtlı veriden açılır. Başlamış maçlar gizlenir; sonuç güncelleme yapılmaz.
+- **Canlı:** Servisten güncel veri. Önbellek süresi dolunca kredi harcar.
+
 ## API anahtarları (ücretsiz)
 
 | Servis | Ne için | Nereden | Ücretsiz kota |

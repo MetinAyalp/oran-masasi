@@ -37,7 +37,7 @@ def status():
     root = Path(__file__).resolve().parent.parent
     ver = (root / ".surum").read_text().strip() if (root / ".surum").exists() else "yerel"
     return {
-        "root": str(root), "version": ver,
+        "root": str(root), "version": ver, "mode": services.data_mode(), "has_key": bool(s["odds_key"]),
         "demo": services.demo_mode(),
         "odds_key": _mask(s["odds_key"]), "football_key": _mask(s["football_key"]),
         "regions": s["regions"], "odds_ttl": s["odds_ttl"], "stats_ttl": s["stats_ttl"],
@@ -65,6 +65,7 @@ class Settings(BaseModel):
     stats_ttl: int | None = None
     odds_reserve: int | None = None
     injuries: bool | None = None
+    data_mode: str | None = None
     football_reserve: int | None = None
 
 
@@ -74,6 +75,10 @@ def save(s: Settings):
     for k in ("odds_key", "football_key"):  # maskeli değer geri gönderildiyse değiştirme
         if data[k] is not None and "…" in data[k]:
             data[k] = None
+    if data.get("data_mode") not in (None, *services.MODES):
+        raise HTTPException(400, "Geçersiz veri modu")
+    if data.get("data_mode") in ("kayitli", "canli") and not (data.get("odds_key") or settings()["odds_key"]):
+        raise HTTPException(400, "Kayıtlı ve canlı mod için önce The Odds API anahtarını girin.")
     services.save_settings(data)
     return status()
 
@@ -84,7 +89,11 @@ def leagues(refresh: bool = False):
         sports = demo.demo_sports()
     else:
         try:
-            sports, _ = cached("sports", 86400, services.odds_sports, refresh)
+            tok = services.ALLOW_LIVE.set(True)  # lig listesi ücretsizdir, kayıtlı modda da güncellenebilir
+            try:
+                sports, _ = cached("sports", 86400, services.odds_sports, refresh)
+            finally:
+                services.ALLOW_LIVE.reset(tok)
         except ServiceError as e:
             raise HTTPException(502, str(e))
     out = [describe(s["key"], s["title"]) for s in sports]
@@ -154,11 +163,21 @@ def analyse_league(key: str, refresh: bool = False, weight: float = 0.6, events=
         try:
             events, fetched = cached(f"odds:{key}:{s['regions']}", s["odds_ttl"] * 60,
                                      lambda: services.odds_events(key), refresh)
+        except services.NoSnapshot:
+            raise HTTPException(409, "Bu lig için kayıtlı veri yok. Bir kez canlı çekerseniz (yaklaşık 2 kredi) "
+                                     "sonra kredi harcamadan kullanabilirsiniz.")
         except ServiceError as e:
             raise HTTPException(502, str(e))
         title = events[0]["sport_title"] if events else key
+    hidden = 0
+    if services.offline():  # kayıtlı veride artık başlamış maçları gösterme
+        now_iso = _iso(_now())
+        hidden = sum(1 for e in events if e["commence_time"] < now_iso)
+        events = [e for e in events if e["commence_time"] >= now_iso]
     info = describe(key, title)
     st, season, warning = _standings(key, info, refresh)
+    if hidden and not warning:
+        warning = f"Kayıtlı veride {hidden} maç başladığı için gizlendi. Güncel maçlar için ligi bir kez canlı güncelleyin."
     prof = league_profile(st) if st else None
     matcher = make_matcher(st) if st else None
     weight = min(1.0, max(0.0, weight))
@@ -175,7 +194,7 @@ def analyse_league(key: str, refresh: bool = False, weight: float = 0.6, events=
         "standings": [{"rank": t.get("rank"), "team": t["team"]["name"], "played": t["all"]["played"],
                        "gf": t["all"]["goals"]["for"], "ga": t["all"]["goals"]["against"],
                        "points": t.get("points"), "form": t.get("form")} for t in st],
-        "quota": QUOTA, "criteria": crit,
+        "quota": QUOTA, "criteria": crit, "mode": services.data_mode(), "offline": services.offline(),
     }
 
 
@@ -186,8 +205,14 @@ def _crit(goals: bool = True, table: bool = True, form: bool = True, injuries: b
 
 @app.get("/api/league/{key}")
 def league(key: str, refresh: bool = False, weight: float = 0.6, goals: bool = True, table: bool = True,
-           form: bool = True, injuries: bool = False, fs: float = 1.0, ts: float = 1.0, inj_s: float = 1.0):
-    return analyse_league(key, refresh, weight, crit=_crit(goals, table, form, injuries, fs, ts, inj_s))
+           form: bool = True, injuries: bool = False, fs: float = 1.0, ts: float = 1.0, inj_s: float = 1.0,
+           live: bool = False):
+    """live=true: kayıtlı modda bu lig için bir kez servisten güncel veri çeker (kredi harcar)."""
+    tok = services.ALLOW_LIVE.set(live)
+    try:
+        return analyse_league(key, refresh or live, weight, crit=_crit(goals, table, form, injuries, fs, ts, inj_s))
+    finally:
+        services.ALLOW_LIVE.reset(tok)
 
 
 # ---------------------------------------------------------------- günün tahminleri
@@ -327,6 +352,9 @@ def settle(refresh: bool = False):
     if demo_on:
         _settle_demo()
         return {"settled": "demo", "errors": []}
+    if services.offline():
+        return {"settled": 0, "errors": ["Kayıtlı veri modunda sonuçlar güncellenmez (kredi harcamamak için). "
+                                         "Sonuçları almak için sağ üstten Canlı moda geçin."], "quota": QUOTA}
     now = _now()
     due = [r for r in store.pending() if r["kickoff"] < _iso(now - timedelta(hours=2, minutes=15))]
     by_sport: dict[str, list] = {}
@@ -377,6 +405,14 @@ def history(days: int = 90):
 # ---------------------------------------------------------------- sakatlık / kadro / API-Football tahmini
 @app.get("/api/extra/{key}/{event_id}")
 def extra(key: str, event_id: str, home: str, away: str, kickoff: str):
+    tok = services.ALLOW_LIVE.set(True)  # kullanıcının açıkça istediği tek seferlik bilgi
+    try:
+        return _extra(key, event_id, home, away, kickoff)
+    finally:
+        services.ALLOW_LIVE.reset(tok)
+
+
+def _extra(key, event_id, home, away, kickoff):
     if services.demo_mode():
         return demo.demo_extra(event_id, home, away)
     info = describe(key, key)

@@ -9,7 +9,7 @@ from app import demo, main, services
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(services, "ENV", tmp_path / ".env")
     monkeypatch.setattr(services, "CACHE", tmp_path)
-    (tmp_path / ".env").write_text("ODDS_API_KEY=abc123456789\nAPI_FOOTBALL_KEY=xyz987654321\n")
+    (tmp_path / ".env").write_text("ODDS_API_KEY=abc123456789\nAPI_FOOTBALL_KEY=xyz987654321\nDATA_MODE=canli\n")
     calls = {"odds": 0, "af": 0}
 
     def fake_odds(path, **kw):
@@ -100,3 +100,18 @@ def test_criteria_change_model(client):
     assert all(m["poisson"]["source"] == "oran" and not m["adjusted"] for m in off)
     assert any(abs(a["poisson"]["lambda"][0] - b["poisson"]["lambda"][0]) > 0.01 for a, b in zip(base, off))
     assert all(not any(w["k"] == "Sakatlık" for w in m["why"]) for m in base)  # varsayılan: sakatlık kapalı
+
+
+def test_saved_mode_spends_nothing(client, monkeypatch, tmp_path):
+    c, calls = client
+    c.get("/api/league/soccer_epl")            # canlı: veri bir kez çekilir
+    c.post("/api/settings", json={"data_mode": "kayitli"})
+    n = dict(calls)
+    r = c.get("/api/league/soccer_epl", params={"refresh": "true"}).json()
+    assert r["offline"] and r["matches"] and calls == n   # kayıtlı: yenile bile istek atmaz
+    assert c.get("/api/league/soccer_spain_la_liga").status_code == 409   # hiç çekilmemiş lig
+    assert calls == n
+    c.get("/api/league/soccer_spain_la_liga", params={"live": "true"})  # bilinçli tek seferlik çekim
+    assert calls["odds"] > n["odds"]
+    assert c.get("/api/league/soccer_spain_la_liga").status_code == 200
+    assert "Kayıtlı" in c.post("/api/settle").json()["errors"][0]

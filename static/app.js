@@ -97,7 +97,7 @@ function allMatches() {
 // ------------------------------------------------------------ durum
 async function loadStatus() {
   try { S.status = await api('/api/status'); } catch (e) { toast(e.message); return; }
-  renderChips();
+  renderMode(); renderChips();
 }
 function quotaPill(name, short, q, total, note) {
   const rem = q ? parseInt(q.remaining, 10) : NaN;
@@ -114,15 +114,39 @@ function renderChips(q) {
   if (q) S.quota = q;
   q = S.quota || s.quota || {};
   let html;
-  if (s.demo) html = '<span class="qpill demo" title="API anahtarı girilmedi; örnek veriler gösteriliyor, istek harcanmıyor.">Demo verisi · istek harcanmıyor</span>';
+  if (s.demo && !s.has_key) html = '<span class="qpill demo" title="API anahtarı girilmedi; örnek veriler gösteriliyor, istek harcanmıyor.">Demo verisi · istek harcanmıyor</span>';
   else {
     const fl = q.football && q.football.limit ? parseInt(q.football.limit, 10) : NaN;
     html = quotaPill('Oran API', 'Oran', q.odds, NaN, 'The Odds API: ücretsiz planda ayda 500 kredi, her ay yenilenir. Bir lig yüklemek bölge başına 2 kredi.')
       + quotaPill('API-Football', 'İst.', q.football, fl, 'API-Football: ücretsiz planda günde 100 istek, her gün yenilenir.');
   }
   $('#chips').innerHTML = `<button class="quota" id="quotaBtn" title="Kalan istek haklarını yenile (istek harcamaz)">${html}</button>`;
-  $('#quotaHint').textContent = s.demo ? 'Demo modundasınız. Gerçek oranlar için Ayarlar\'dan API anahtarlarını girin.'
-    : `Her lig yüklemesi yaklaşık ${2 * s.regions.split(',').length} oran kredisi harcar; ${s.odds_ttl} dk önbellekte tutulur.`;
+  $('#quotaHint').textContent = !s.has_key ? 'Demo modundasınız. Gerçek oranlar için Ayarlar\'dan API anahtarlarını girin.'
+    : s.mode === 'demo' ? 'Demo modu: örnek veri, kredi harcanmaz.'
+    : s.mode === 'kayitli' ? 'Kayıtlı mod: kayıtlı gerçek veri kullanılır, kredi harcanmaz. Verisi olmayan ligi bir kez canlı çekebilirsiniz.'
+    : `Canlı mod: her lig yüklemesi yaklaşık ${credits()} kredi harcar; ${s.odds_ttl} dk önbellekte tutulur.`;
+}
+function credits() { return 2 * (S.status?.regions || 'eu').split(',').length; }
+const MODE_INFO = {
+  demo: 'Örnek veri. Hiç kredi harcamaz.',
+  kayitli: 'Daha önce çekilmiş gerçek veri. Hiç kredi harcamaz; verisi olmayan ligi bir kez canlı çekebilirsiniz.',
+  canli: 'Servisten güncel veri. Önbellek süresi dolunca kredi harcar.',
+};
+function renderMode() {
+  S.mode = S.status?.mode || 'demo';
+  $('#modeSel').innerHTML = [['demo', 'Demo'], ['kayitli', 'Kayıtlı'], ['canli', 'Canlı']].map(([k, l]) =>
+    `<button data-mode="${k}" class="${S.mode === k ? 'on' : ''} m-${k}" title="${esc(MODE_INFO[k])}" aria-pressed="${S.mode === k}">${l}</button>`).join('');
+}
+async function setMode(mode) {
+  if (mode === S.mode) return;
+  if (mode !== 'demo' && !S.status?.has_key) { toast('Kayıtlı ve canlı mod için önce Ayarlar\'dan The Odds API anahtarını girin.'); $('#setBtn').click(); return; }
+  try {
+    S.status = await api('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({data_mode: mode})});
+  } catch (e) { toast(e.message); return; }
+  renderMode(); renderChips();
+  toast({demo: 'Demo modu: örnek veri, kredi harcanmaz', kayitli: 'Kayıtlı mod: kayıtlı gerçek veri, kredi harcanmaz', canli: 'Canlı mod: güncel veri, kredi harcar'}[mode]);
+  S.loaded.clear(); S.order = []; S.tableKey = null; S.sel = null; S.daily = null; S.hist = null; S.focus = null;
+  await loadLeagues(); renderAll();
 }
 async function refreshQuota(showToast) {
   try {
@@ -167,18 +191,19 @@ function renderLeagues() {
     </div>`).join('')).join('') : '<p class="muted pad">Eşleşen lig yok.</p>');
 }
 
-async function loadLeague(key, refresh = false) {
+async function loadLeague(key, refresh = false, live = false) {
   const meta = S.leagues.find(l => l.key === key) || {key, name: key, country: ''};
   if (!S.order.includes(key)) S.order.unshift(key);
   S.loaded.set(key, {loading: true, league: meta});
   if (!S.tableKey) S.tableKey = key;
   renderLeagues(); renderMatches();
   try {
-    const js = await api(`/api/league/${encodeURIComponent(key)}?${critQS()}${refresh ? '&refresh=true' : ''}`);
+    const js = await api(`/api/league/${encodeURIComponent(key)}?${critQS()}${refresh ? '&refresh=true' : ''}${live ? '&live=true' : ''}`);
     S.loaded.set(key, js);
     renderChips(js.quota);
+    if (live) { toast(`${meta.name} canlı çekildi ve kaydedildi; artık kredi harcamadan kullanılabilir.`); refreshQuota(false); }
   } catch (e) {
-    S.loaded.set(key, {error: e.message, league: meta});
+    S.loaded.set(key, {error: e.message, league: meta, nosnap: /kayıtlı veri yok/i.test(e.message)});
   }
   renderAll();
 }
@@ -377,10 +402,10 @@ function renderMatches() {
   }
   el.innerHTML = (S.focus && S.loaded.has(S.focus) ? [S.focus] : S.order).map(k => {
     const L = S.loaded.get(k), lg = L.league || {};
-    const head = `<div class="lhead"><h2>${esc(lg.name)}</h2><span class="meta">${esc(lg.country)}${L.season && L.season !== 'demo' ? ' · ' + esc(L.season) + ' sezonu' : ''}${L.fetched ? ' · oranlar ' + ago(L.fetched) : ''}${L.matches ? ' · ' + L.matches.length + ' maç' : ''}</span>
-      <button class="btn small ghost" data-refresh="${esc(k)}">Yenile</button><button class="btn small ghost" data-unload="${esc(k)}">Kaldır</button></div>`;
+    const head = `<div class="lhead"><h2>${esc(lg.name)}</h2><span class="meta">${esc(lg.country)}${L.season && L.season !== 'demo' ? ' · ' + esc(L.season) + ' sezonu' : ''}${L.fetched ? (L.offline ? ' · kayıtlı veri, ' : ' · oranlar ') + ago(L.fetched) : ''}${L.matches ? ' · ' + L.matches.length + ' maç' : ''}</span>
+      <button class="btn small ghost" data-refresh="${esc(k)}" title="${S.mode === 'kayitli' ? 'Bu ligi bir kez canlı çeker (kredi harcar)' : 'Önbelleği atlar (kredi harcar)'}">${S.mode === 'kayitli' ? 'Canlı güncelle' : 'Yenile'}</button><button class="btn small ghost" data-unload="${esc(k)}">Kaldır</button></div>`;
     if (L.loading) return `<section class="league card">${head}<p class="muted pad"><span class="spin"></span>Oranlar ve istatistikler yükleniyor…</p></section>`;
-    if (L.error) return `<section class="league card">${head}<p class="warn err">${esc(L.error)}</p></section>`;
+    if (L.error) return `<section class="league card">${head}<p class="warn ${L.nosnap ? '' : 'err'}">${esc(L.error)}</p>${L.nosnap ? `<div class="pad"><button class="btn" data-live="${esc(k)}">Bir kez canlı çek (≈${credits()} kredi)</button></div>` : ''}</section>`;
     const body = L.matches.length ? `<div class="mhead"><span>Saat</span><span>Maç</span><span>1</span><span>X</span><span>2</span><span></span><span>${esc(L.matches[0]?.line ?? 2.5)} Ü</span><span>${esc(L.matches[0]?.line ?? 2.5)} A</span><span>Öneri</span></div>`
       + L.matches.map(m => matchRow(L, m)).join('') : '<p class="muted">Bu ligde yakında oynanacak ve oranı açıklanmış maç yok.</p>';
     return `<section class="league card">${head}${L.warning ? `<p class="warn">${esc(L.warning)}</p>` : ''}${body}</section>`;
@@ -669,9 +694,11 @@ document.addEventListener('click', async e => {
   }
   else if (d.fav) { S.favs.has(d.fav) ? S.favs.delete(d.fav) : S.favs.add(d.fav); store.set('favs', [...S.favs]); renderLeagues(); }
   else if (d.refresh) {
-    if (!S.status?.demo && S.confirmRefresh !== d.refresh) { S.confirmRefresh = d.refresh; toast(`Yenile önbelleği atlar ve yaklaşık ${2 * (S.status?.regions || 'eu').split(',').length} kredi harcar. Onaylamak için tekrar basın.`); return; }
-    S.confirmRefresh = null; loadLeague(d.refresh, true);
+    if (S.mode !== 'demo' && S.confirmRefresh !== d.refresh) { S.confirmRefresh = d.refresh; toast(`Bu işlem servisten güncel veri çeker ve yaklaşık ${credits()} kredi harcar. Onaylamak için tekrar basın.`); return; }
+    S.confirmRefresh = null; loadLeague(d.refresh, true, S.mode === 'kayitli');
   }
+  else if (d.live) loadLeague(d.live, false, true);
+  else if (d.mode) setMode(d.mode);
   else if (d.unload) unloadLeague(d.unload);
   else if (d.add) { const [id, code] = d.add.split('|'); addSlip(id, code); }
   else if (d.rm) { S.slip.splice(+d.rm, 1); store.set('slip', S.slip); renderSlip(); }
@@ -777,7 +804,7 @@ $('#setForm').addEventListener('submit', async e => {
     odds_reserve: +f.odds_reserve.value || 0, football_reserve: +f.football_reserve.value || 0};
   try {
     S.status = await api('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
-    renderChips(); toast('Ayarlar kaydedildi');
+    renderMode(); renderChips(); toast('Ayarlar kaydedildi');
     S.loaded.clear(); S.order = []; S.tableKey = null; await loadLeagues(true); renderAll();
   } catch (err) { toast(err.message); }
 });

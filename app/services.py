@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import time
+from contextvars import ContextVar
 from datetime import date
 from pathlib import Path
 
@@ -55,6 +56,7 @@ def settings() -> dict:
         "injuries": (env.get("USE_INJURIES") or "1").strip().lower() not in ("0", "false", "hayir"),
         "football_reserve": num("FOOTBALL_RESERVE", 10),
         "stats_ttl": num("STATS_CACHE_HOURS", 12),
+        "data_mode": (env.get("DATA_MODE") or "kayitli").strip().lower(),
     }
 
 
@@ -62,15 +64,36 @@ def save_settings(data: dict) -> None:
     ENV.touch(exist_ok=True)
     names = {"odds_key": "ODDS_API_KEY", "football_key": "API_FOOTBALL_KEY", "regions": "ODDS_REGIONS",
              "odds_ttl": "ODDS_CACHE_MINUTES", "stats_ttl": "STATS_CACHE_HOURS",
-             "odds_reserve": "ODDS_RESERVE", "football_reserve": "FOOTBALL_RESERVE", "injuries": "USE_INJURIES"}
+             "odds_reserve": "ODDS_RESERVE", "football_reserve": "FOOTBALL_RESERVE", "injuries": "USE_INJURIES",
+             "data_mode": "DATA_MODE"}
     for k, env in names.items():
         if k in data and data[k] is not None:
             set_key(str(ENV), env, str(data[k]).strip(), quote_mode="never")
 
 
-def demo_mode() -> bool:
+MODES = ("demo", "kayitli", "canli")
+# Kayıtlı modda tek bir isteğin canlı veri çekmesine izin verir ("bir kez canlı çek" düğmesi)
+ALLOW_LIVE: ContextVar[bool] = ContextVar("allow_live", default=False)
+
+
+class NoSnapshot(ServiceError):
+    """Kayıtlı modda istenen veri daha önce hiç çekilmemiş."""
+
+
+def data_mode() -> str:
+    """demo: örnek veri; kayitli: yalnızca daha önce çekilmiş veri (kredi harcamaz); canli: servisten günceller."""
     s = settings()
-    return not s["odds_key"]
+    if not s["odds_key"]:
+        return "demo"
+    return s["data_mode"] if s["data_mode"] in MODES else "kayitli"
+
+
+def demo_mode() -> bool:
+    return data_mode() == "demo"
+
+
+def offline() -> bool:
+    return data_mode() == "kayitli" and not ALLOW_LIVE.get()
 
 
 # ---------------------------------------------------------------- önbellek
@@ -80,6 +103,14 @@ def _cpath(name: str) -> Path:
 
 def cached(name: str, ttl_seconds: float, fn, refresh: bool = False):
     p = _cpath(name)
+    if offline():  # kayıtlı mod: süresi dolmuş olsa da kayıtlı veriyi kullan, asla istek atma
+        if p.exists():
+            try:
+                data = json.loads(p.read_text("utf-8"))
+                return data["v"], data["t"]
+            except Exception:
+                pass
+        raise NoSnapshot("Bu veri için kayıt yok. Kayıtlı modda istek atılmaz; bir kez canlı çekmeniz gerekir.")
     if not refresh and p.exists():
         try:
             data = json.loads(p.read_text("utf-8"))
@@ -117,6 +148,8 @@ def _odds_get(path: str, free: bool = False, **params):
     if not s["odds_key"]:
         raise ServiceError("The Odds API anahtarı girilmemiş.")
     if not free:
+        if offline():
+            raise NoSnapshot("Kayıtlı veri modunda The Odds API'ye istek atılmaz.")
         _guard("odds", s["odds_reserve"], "The Odds API")
     try:
         r = httpx.get(f"{ODDS_BASE}{path}", params={"apiKey": s["odds_key"], **params}, timeout=20)
@@ -158,6 +191,8 @@ def _af_get(path: str, free: bool = False, **params):
     s = settings()
     if not s["football_key"]:
         raise ServiceError("API-Football anahtarı girilmemiş.")
+    if not free and offline():
+        raise NoSnapshot("Kayıtlı veri modunda API-Football'a istek atılmaz.")
     if not free and (QUOTA.get("football") or {}).get("day") == date.today().isoformat():  # günlük kota her gün sıfırlanır
         _guard("football", s["football_reserve"], "API-Football")
     try:
