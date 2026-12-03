@@ -677,6 +677,104 @@ function setupAuto() {
   }, min * 60000);
 }
 
+// ------------------------------------------------------------ geriye dönük test
+const BT_COLORS = ['--green', '--pri', '--amber', '--red', '--muted'];
+async function initBacktest() {
+  if (S.btOpt) return;
+  try { S.btOpt = await api('/api/backtest/options'); } catch (e) { $('#btOut').innerHTML = `<p class="warn err">${esc(e.message)}</p>`; return; }
+  const o = S.btOpt, saved = store.get('bt', {});
+  const focusDiv = S.focus && o.odds_to_div[S.focus];
+  $('#btDiv').innerHTML = o.leagues.map(l => `<option value="${esc(l.div)}">${esc(l.country)} · ${esc(l.name)}</option>`).join('');
+  $('#btDiv').value = focusDiv || saved.div || 'T1';
+  $('#btStake').innerHTML = Object.entries(o.stakes).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('');
+  $('#btStake').value = saved.stake || 'avg';
+  const def = saved.seasons || o.seasons.slice(1, 3).map(x => x.code);
+  $('#btSeasons').innerHTML = o.seasons.map(x => `<label><input type="checkbox" value="${esc(x.code)}" ${def.includes(x.code) ? 'checked' : ''}> ${esc(x.label)}${x.current ? ' (sürüyor)' : ''}</label>`).join('');
+}
+function renderBtCrit() { const el = $('#btCrit'); if (el) el.innerHTML = $('#critSum').innerHTML.replace(/<span class="ctag">Sakatlık<\/span>/, ''); }
+async function runBacktest() {
+  const div = $('#btDiv').value, stake = $('#btStake').value, seasons = $$('#btSeasons input:checked').map(i => i.value);
+  if (!seasons.length) { toast('En az bir sezon seçin.'); return; }
+  store.set('bt', {div, stake, seasons});
+  const c = S.crit, q = new URLSearchParams({div, stake, seasons: seasons.join(','), weight: effW(), goals: c.goals, table: c.table, form: c.form, fs: c.fs, ts: c.ts});
+  $('#btOut').innerHTML = `<div class="card pad"><span class="spin"></span>Veri indiriliyor ve ${seasons.length} sezon tahmin ediliyor… İlk seferde birkaç saniye sürebilir.</div>`;
+  $('#btRun').disabled = true;
+  try { S.bt = await api('/api/backtest?' + q); renderBacktest(); }
+  catch (e) { $('#btOut').innerHTML = `<p class="warn err">${esc(e.message)}</p>`; }
+  $('#btRun').disabled = false;
+}
+function btVerdict(r) {
+  const st = r.strategies.filter(s => s.key !== 'favori' && s.n >= 30);
+  const pos = st.filter(s => s.roi > 0).sort((a, b) => b.roi - a.roi);
+  const fav = r.strategies.find(s => s.key === 'favori');
+  if (!st.length) return 'Yeterli seçim çıkmadı; daha fazla sezon seçin.';
+  if (pos.length) return `${pos.map(s => `${s.name} (${s.n} seçim, ROI +${pct(s.roi, 1)})`).join(', ')} bu ayarlarla kâr ederdi. Az seçimli sonuçlar şansa bağlı olabilir; birkaç sezonda tutarlı olup olmadığına bakın.`;
+  return `Bu ayarlarla hiçbir strateji kâr etmezdi. En az zarar eden: ${st.sort((a, b) => b.roi - a.roi)[0].name} (ROI ${pct(st[0].roi, 1)}). Karşılaştırma için hep favoriye oynamak ROI ${pct(fav.roi, 1)} verirdi. Bahis şirketlerinin kâr payını yenmek zordur; kriterleri ve piyasa payını değiştirip tekrar deneyin.`;
+}
+function renderBacktest() {
+  const r = S.bt, w = r.weights, cur = Math.round(r.weight * 100);
+  const rows = r.strategies.map((s, i) => `<tr><td><i class="dot" style="background:var(${BT_COLORS[i]})"></i>${esc(s.name)}<small>${esc(s.desc)}</small></td>
+    <td>${s.n}</td><td>${pct(s.hit, 1)}</td><td>${pct(s.expected_hit, 1)}</td><td>${s.avg_odds ? s.avg_odds.toFixed(2) : '–'}</td>
+    <td class="${s.profit > 0 ? 'pos' : 'neg2'}">${s.profit > 0 ? '+' : ''}${s.profit.toFixed(1)}</td><td class="${(s.roi || 0) > 0 ? 'pos' : 'neg2'}">${s.roi == null ? '–' : (s.roi > 0 ? '+' : '') + pct(s.roi, 1)}</td></tr>`).join('');
+  $('#btOut').innerHTML = `
+    <div class="card pad bthead"><div><b>${esc(r.country)} · ${esc(r.league)}</b> · ${r.seasons.map(x => esc(x.season.slice(0, 2) + '/' + x.season.slice(2))).join(', ')} · ${r.matches} maç, ${r.predicted} tahmin
+</div>
+      <span class="muted">Her takımın ilk 4 maçı ısınma için atlandı · yatırım oranı: ${esc(r.stake)} · piyasa payı %${cur}</span>
+      ${r.messages.length ? `<p class="warn">${esc(r.messages.join(' · '))}</p>` : ''}
+      <p class="verdict">${esc(btVerdict(r))}</p></div>
+    <div class="card tablecard scroll"><h3>Stratejiler</h3><table class="btt"><thead><tr><th>Strateji</th><th>Seçim</th><th>İsabet</th><th>Model beklentisi</th><th>Ort. oran</th><th>Kâr (birim)</th><th>ROI</th></tr></thead><tbody>${rows}</tbody></table>
+      <p class="hint">İsabet model beklentisinden düşükse model fazla iddialı demektir. ROI, yatırılan her 1 birim için ortalama kâr ya da zarardır.</p></div>
+    <div class="card pad"><h3>Kâr eğrisi</h3><div class="fig btfig" id="btCurve"><svg></svg></div></div>
+    <div class="two">
+      <div class="card pad"><h3>Kalibrasyon: maç sonucu</h3><div class="fig calfig" id="btCal1"><svg></svg></div><p class="hint">Noktalar köşegene ne kadar yakınsa olasılıklar o kadar doğru. Örneğin %60 dediğimiz sonuçlar gerçekten %60 civarında gerçekleşmeli.</p></div>
+      <div class="card pad"><h3>Kalibrasyon: 2.5 üst</h3><div class="fig calfig" id="btCal2"><svg></svg></div></div>
+    </div>
+    ${w.best != null ? `<div class="card pad"><h3>En iyi piyasa payı</h3><div class="fig wfig" id="btW"><svg></svg></div>
+      <p>Geçmiş ${w.n} maçta maç sonucu olasılıklarını en iyi tahmin eden ayar: <b>piyasa payı %${Math.round(w.best * 100)}</b> (şu an %${cur}). Değer ne kadar düşükse tahmin o kadar iyi.</p>
+      ${Math.round(w.best * 100) !== Math.round(S.w * 100) ? `<button class="btn small" id="btApplyW" data-w="${w.best}">Piyasa payını %${Math.round(w.best * 100)} yap</button>` : '<p class="hint">Şu anki ayarınız zaten en iyisi.</p>'}</div>` : ''}`;
+  drawBt();
+}
+function drawBt() {
+  if (!S.bt || !$('#btCurve')) return;
+  const cs = getComputedStyle(document.documentElement), cv = n => cs.getPropertyValue(n).trim();
+  const MU = cv('--muted'), LN = cv('--line'), INK = cv('--ink');
+  // kâr eğrileri
+  (() => {
+    const box = $('#btCurve'), svg = box.querySelector('svg'), W = box.clientWidth, H = box.clientHeight, P = {l: 46, r: 12, t: 12, b: 26};
+    const series = S.bt.strategies.map((s, i) => ({c: cv(BT_COLORS[i]), pts: s.curve, name: s.name}));
+    const all = series.flatMap(s => s.pts.map(p => p[1])).concat([0]);
+    const lo = Math.min(...all), hi = Math.max(...all), span = (hi - lo) || 1;
+    const y = v => P.t + (H - P.t - P.b) * (1 - (v - lo) / span);
+    const lines = series.filter(s => s.pts.length).map(s => {
+      const n = s.pts.length, x = i => P.l + (W - P.l - P.r) * (n === 1 ? 1 : i / (n - 1));
+      return `<path d="${s.pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join('')}" fill="none" stroke="${s.c}" stroke-width="2"/>`;
+    }).join('');
+    svg.innerHTML = [lo, 0, hi].filter((v, i, a) => a.indexOf(v) === i).map(v => `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="${v === 0 ? MU : LN}" ${v === 0 ? 'stroke-dasharray="4 4"' : ''}/><text x="${P.l - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="${MU}">${v.toFixed(0)}</text>`).join('')
+      + lines + `<text x="${P.l}" y="${H - 6}" font-size="11" fill="${MU}">Seçimler zaman sırasıyla →</text>`;
+  })();
+  // kalibrasyon
+  for (const [id, key] of [['#btCal1', '1X2'], ['#btCal2', 'Ü2.5']]) {
+    const box = $(id), svg = box.querySelector('svg'), W = box.clientWidth, H = box.clientHeight, P = {l: 40, r: 18, t: 10, b: 24};
+    const x = v => P.l + (W - P.l - P.r) * v, y = v => P.t + (H - P.t - P.b) * (1 - v);
+    const bins = S.bt.calibration[key].filter(b => b.n >= 8), mx = Math.max(1, ...bins.map(b => b.n));
+    svg.innerHTML = [0, .5, 1].map(v => `<line x1="${x(0)}" x2="${x(1)}" y1="${y(v)}" y2="${y(v)}" stroke="${LN}"/><text x="${P.l - 5}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="${MU}">${v * 100}%</text><text x="${x(v)}" y="${H - 6}" text-anchor="${v === 1 ? 'end' : v ? 'middle' : 'start'}" font-size="11" fill="${MU}">${v * 100}%</text>`).join('')
+      + `<line x1="${x(0)}" y1="${y(0)}" x2="${x(1)}" y2="${y(1)}" stroke="${MU}" stroke-dasharray="4 4"/>`
+      + bins.map(b => `<circle cx="${x(b.pred)}" cy="${y(b.actual)}" r="${(3 + 6 * Math.sqrt(b.n / mx)).toFixed(1)}" fill="${cv('--pri')}" fill-opacity=".75"><title>Tahmin ${pct(b.pred)} · gerçekleşen ${pct(b.actual)} · ${b.n} sonuç</title></circle>`).join('');
+  }
+  // piyasa payı taraması
+  const wb = $('#btW');
+  if (wb) {
+    const svg = wb.querySelector('svg'), W = wb.clientWidth, H = wb.clientHeight, P = {l: 52, r: 12, t: 10, b: 24}, sc = S.bt.weights.scan;
+    const vs = sc.map(s => s.logloss), lo = Math.min(...vs), hi = Math.max(...vs), span = (hi - lo) || 1;
+    const x = w => P.l + (W - P.l - P.r) * w, y = v => P.t + (H - P.t - P.b) * (1 - (v - lo) / span), b = S.bt.weights.best;
+    svg.innerHTML = `<path d="${sc.map((s, i) => `${i ? 'L' : 'M'}${x(s.w)},${y(s.logloss)}`).join('')}" fill="none" stroke="${cv('--pri')}" stroke-width="2"/>`
+      + `<circle cx="${x(b)}" cy="${y(Math.min(...vs))}" r="5" fill="${cv('--green')}"/>`
+      + [0, .5, 1].map(v => `<text x="${x(v)}" y="${H - 6}" text-anchor="${v === 1 ? 'end' : v ? 'middle' : 'start'}" font-size="11" fill="${MU}">piyasa %${v * 100}</text>`).join('')
+      + `<text x="${P.l - 6}" y="${y(hi) + 4}" text-anchor="end" font-size="11" fill="${MU}">${hi.toFixed(3)}</text><text x="${P.l - 6}" y="${y(lo) + 4}" text-anchor="end" font-size="11" fill="${MU}">${lo.toFixed(3)}</text>`;
+  }
+}
+const btObs = new ResizeObserver(() => drawBt());
+
 // ------------------------------------------------------------ genel
 function renderAll() {
   renderLeagues(); renderMatches(); renderValue(); renderTable(); renderPanel();
@@ -710,6 +808,8 @@ document.addEventListener('click', async e => {
   else if (t.id === 'histRefresh') loadHistory(true);
   else if (t.id === 'quotaBtn') refreshQuota(true);
   else if (t.id === 'critApply') applyCrit();
+  else if (t.id === 'btRun') runBacktest();
+  else if (t.id === 'btApplyW') { S.w = +t.dataset.w; store.set('w', S.w); renderCritSum(); renderBtCrit(); renderCrit(); toast(`Piyasa payı %${Math.round(S.w * 100)} yapıldı. Maçlara uygulamak için Kriterler'de "Uygula"ya basın ya da testi yeniden çalıştırın.`); renderBacktest(); }
   else if (t.id === 'critReset') { S.crit = {market: true, goals: true, table: true, form: true, injuries: false, fs: 1, ts: 1, is: 1}; S.w = 0.6; renderCrit(); }
   else if (t.id === 'histMore') { S.histShow = (S.histShow || 40) + 100; renderHistory(); }
   else if (t.id === 'notifyPerm') askNotify();
@@ -750,6 +850,7 @@ function switchTab(name) {
   $$('.tab').forEach(s => s.classList.toggle('on', s.id === 'tab-' + name));
   if (name === 'builder') runBuilder();
   if (name === 'history' && !S.hist) loadHistory(true);
+  if (name === 'backtest') { initBacktest(); renderBtCrit(); }
   if (name === 'daily' && !S.daily && S.order.length) runDaily(false);
   store.set('tab', name);
 }
@@ -814,7 +915,7 @@ $('#srcSel').value = S.src;
 $('#autoMin').value = store.get('autoMin', 0); $('#notifyEdge').value = store.get('notifyEdge', 5);
 $('#autoMin').addEventListener('change', setupAuto); $('#notifyEdge').addEventListener('change', setupAuto);
 $('#histDays').addEventListener('change', () => loadHistory(false));
-curveObs.observe($('#histOut'));
+curveObs.observe($('#histOut')); btObs.observe($('#btOut'));
 renderNotifyState(); setupAuto();
 switchTab(store.get('tab', 'matches'));
 renderSlip();

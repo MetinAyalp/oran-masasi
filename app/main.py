@@ -444,6 +444,29 @@ async def no_cache(request, call_next):
     return resp
 
 
+# ---------------------------------------------------------------- geriye dönük test
+@app.get("/api/backtest/options")
+def backtest_options():
+    from . import backtest
+    return {"leagues": [{"div": k, "country": c, "name": n} for k, (c, n) in backtest.DIVS.items()],
+            "seasons": backtest.season_codes(6), "stakes": backtest.STAKE_SOURCES, "odds_to_div": backtest.ODDS_TO_DIV}
+
+
+@app.get("/api/backtest")
+def run_backtest(div: str, seasons: str, stake: str = "avg", weight: float = 0.6, goals: bool = True,
+                 table: bool = True, form: bool = True, fs: float = 1.0, ts: float = 1.0):
+    """football-data.co.uk ücretsiz CSV'leriyle test. API kredisi harcamaz. Sakatlık geçmiş veride yoktur."""
+    from . import backtest
+    codes = [c for c in seasons.split(",") if c][:8]
+    if div not in backtest.DIVS or not codes:
+        raise HTTPException(400, "Lig ve en az bir sezon seçin.")
+    crit = _crit(goals, table, form, False, fs, ts, 1.0)
+    res = backtest.run(div, codes, min(1.0, max(0.0, weight)), crit, stake if stake in backtest.STAKE_SOURCES else "avg")
+    if not res["predicted"]:
+        raise HTTPException(502, "; ".join(res["messages"]) or "Seçilen sezonlarda tahmin edilecek maç bulunamadı.")
+    return res
+
+
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html")

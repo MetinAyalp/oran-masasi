@@ -326,7 +326,7 @@ def explain(home, away, mkt, st_h, st_a, prof, inj_h, inj_a, lh, la, source, not
 
 
 def analyse(event: dict, standings: dict[str, dict] | None, prof: dict | None,
-            match_team=None, weight_market: float = 0.6, injuries=None, crit=None) -> dict:
+            match_team=None, weight_market: float = 0.6, injuries=None, crit=None, ht: bool = True) -> dict:
     crit = crit or DEFAULT_CRIT
     home, away = event["home_team"], event["away_team"]
     mkt = market_summary(event)
@@ -354,7 +354,8 @@ def analyse(event: dict, standings: dict[str, dict] | None, prof: dict | None,
         mh, ma, notes = adjustments(st_h if has_stats else None, st_a if has_stats else None, inj_h, inj_a, crit)
         lh, la = max(0.15, lh * mh), max(0.15, la * ma)
     pm = matrix_markets(score_matrix(lh, la), line)
-    pm.update(halftime_markets(lh, la))
+    if ht:  # geriye dönük testte hız için atlanabilir
+        pm.update(halftime_markets(lh, la))
     w = weight_market if (source == "istatistik" or notes) else 1.0
     if "h2h" not in mkt:
         w = 0.0
@@ -424,7 +425,7 @@ def build_picks(mkt: dict, final: dict, line: float, pm: dict | None = None) -> 
     add("Çifte şans", "1X", "Ev sahibi ya da beraberlik", p1 + px, None)
     add("Çifte şans", "X2", "Beraberlik ya da deplasman", px + p2, None)
     add("Çifte şans", "12", "Beraberlik olmaz", p1 + p2, None)
-    if pm:
+    if pm and "htft" in pm:
         add("İlk yarı", "İY0.5Ü", "İlk yarı 0.5 üst", pm["ht_over05"], None)
         add("İlk yarı", "İY1.5Ü", "İlk yarı 1.5 üst", pm["ht_over15"], None)
         for k, v in pm["htft"].items():

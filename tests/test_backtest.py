@@ -1,0 +1,59 @@
+from app import backtest
+from tests.fdgen import season_csv
+
+
+def test_parse_and_run(monkeypatch):
+    monkeypatch.setattr(backtest, "fetch_csv", lambda div, season: season_csv(season))
+    ms = backtest.parse_csv(season_csv("x"))
+    assert len(ms) == 306 and ms[0]["odds"]["pin"] and ms[0]["ht"] is not None
+    assert ms == sorted(ms, key=lambda m: m["date"])
+    r = backtest.run("T1", ["2324", "2425"], weight=0.6)
+    assert r["matches"] == 612 and r["predicted"] > 400
+    fav = next(s for s in r["strategies"] if s["key"] == "favori")
+    assert fav["n"] > 400 and 0.3 < fav["hit"] < 0.75
+    for s in r["strategies"]:
+        assert s["n"] == 0 or abs(s["profit"]) < s["n"] * 5
+    assert r["weights"]["best"] is not None and len(r["weights"]["scan"]) == 11
+    tot = sum(b["n"] for b in r["calibration"]["1X2"])
+    assert tot == r["predicted"] * 3
+
+
+def test_no_lookahead(monkeypatch):
+    """Bir maçın sonucunu değiştirmek, o maçın kendi tahminini değiştirmemeli."""
+    base = season_csv("y")
+    lines = base.splitlines()
+    k = 200
+    parts = lines[k].split(",")
+    parts[4], parts[5] = "9", "0"
+    changed = "\n".join(lines[:k] + [",".join(parts)] + lines[k + 1:]) + "\n"
+    seen = {}
+    real = backtest.analyse
+
+    def spy(ev, *a, **kw):
+        res = real(ev, *a, **kw)
+        seen.setdefault(ev["home_team"] + ev["away_team"] + ev["commence_time"], []).append(res["final"]["h2h"])
+        return res
+    monkeypatch.setattr(backtest, "analyse", spy)
+    for text in (base, changed):
+        monkeypatch.setattr(backtest, "fetch_csv", lambda d, s, t=text: t)
+        backtest.run("T1", ["2425"])
+    target = [v for v in seen.values() if len(v) == 2]
+    m = backtest.parse_csv(base)
+    key = None
+    for mm in m:
+        if mm["home"] == parts[2] and mm["away"] == parts[3]:
+            key = mm["home"] + mm["away"] + mm["date"].strftime("%Y-%m-%dT12:00:00Z")
+    assert key in seen and seen[key][0] == seen[key][1]
+
+
+def test_endpoint(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from app import main, services
+    monkeypatch.setattr(services, "ENV", tmp_path / ".env")
+    monkeypatch.setattr(backtest, "fetch_csv", lambda div, season: season_csv(season))
+    c = TestClient(main.app)
+    opt = c.get("/api/backtest/options").json()
+    assert opt["leagues"][0]["div"] == "T1" and len(opt["seasons"]) == 6
+    r = c.get("/api/backtest", params={"div": "T1", "seasons": "2425", "stake": "pin", "form": "false"}).json()
+    assert r["stake"] == "Pinnacle" and r["criteria"]["form"] is False and r["predicted"] > 100
+    assert c.get("/api/backtest", params={"div": "XX", "seasons": "2425"}).status_code == 400

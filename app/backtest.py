@@ -1,0 +1,319 @@
+"""Geriye dönük test: football-data.co.uk'un ücretsiz CSV dosyalarıyla modeli geçmiş maçlarda dener.
+
+Her maç, yalnızca o sezonda o tarihe kadar oynanmış maçlar bilinerek tahmin edilir (geleceği görmeden).
+Kâr, seçilen oran kaynağıyla (piyasa ortalaması, Pinnacle ya da en iyi oran) her seçime 1 birim yatırılmış
+gibi hesaplanır. API kredisi harcamaz.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import math
+import time
+from datetime import date, datetime
+
+import httpx
+
+from .model import TIERS, analyse, league_profile, make_crit
+from .services import CACHE, ServiceError
+from .store import settle_one
+
+BASE = "https://www.football-data.co.uk/mmz4281"
+FD_CACHE = CACHE / "fd"
+
+DIVS = {
+    "T1": ("Türkiye", "Süper Lig"), "E0": ("İngiltere", "Premier Lig"), "E1": ("İngiltere", "Championship"),
+    "SP1": ("İspanya", "La Liga"), "SP2": ("İspanya", "La Liga 2"), "D1": ("Almanya", "Bundesliga"),
+    "D2": ("Almanya", "2. Bundesliga"), "I1": ("İtalya", "Serie A"), "I2": ("İtalya", "Serie B"),
+    "F1": ("Fransa", "Ligue 1"), "F2": ("Fransa", "Ligue 2"), "N1": ("Hollanda", "Eredivisie"),
+    "P1": ("Portekiz", "Primeira Liga"), "B1": ("Belçika", "Pro League"), "SC0": ("İskoçya", "Premiership"),
+    "G1": ("Yunanistan", "Super League"),
+}
+# The Odds API lig anahtarı -> football-data kodu (canlı ekrandan teste geçiş için)
+ODDS_TO_DIV = {
+    "soccer_turkey_super_league": "T1", "soccer_epl": "E0", "soccer_efl_champ": "E1", "soccer_spain_la_liga": "SP1",
+    "soccer_spain_segunda_division": "SP2", "soccer_germany_bundesliga": "D1", "soccer_germany_bundesliga2": "D2",
+    "soccer_italy_serie_a": "I1", "soccer_italy_serie_b": "I2", "soccer_france_ligue_one": "F1",
+    "soccer_france_ligue_two": "F2", "soccer_netherlands_eredivisie": "N1", "soccer_portugal_primeira_liga": "P1",
+    "soccer_belgium_first_div": "B1", "soccer_spl": "SC0", "soccer_greece_super_league": "G1",
+}
+STAKE_SOURCES = {"avg": "Piyasa ortalaması", "pin": "Pinnacle", "max": "En iyi oran"}
+
+
+def season_codes(n: int = 6) -> list[dict]:
+    today = date.today()
+    y = today.year if today.month >= 7 else today.year - 1
+    out = []
+    for i in range(n):
+        a = y - i
+        out.append({"code": f"{a % 100:02d}{(a + 1) % 100:02d}", "label": f"{a}-{(a + 1) % 100:02d}", "current": i == 0})
+    return out
+
+
+# ---------------------------------------------------------------- veri
+def fetch_csv(div: str, season: str) -> str:
+    """CSV'yi indirir ve saklar. Bitmiş sezonlar bir kez, süren sezon 12 saatte bir indirilir."""
+    if div not in DIVS:
+        raise ServiceError("Bilinmeyen lig")
+    FD_CACHE.mkdir(parents=True, exist_ok=True)
+    p = FD_CACHE / f"{season}_{div}.csv"
+    current = season == season_codes(1)[0]["code"]
+    if p.exists() and (not current or time.time() - p.stat().st_mtime < 12 * 3600):
+        return p.read_text("utf-8")
+    try:
+        r = httpx.get(f"{BASE}/{season}/{div}.csv", timeout=30, follow_redirects=True)
+        if r.status_code == 404:
+            raise ServiceError(f"{season[:2]}/{season[2:]} sezonu için veri yok.")
+        r.raise_for_status()
+        raw = r.content
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("latin-1")
+    except (httpx.HTTPError, ServiceError) as e:
+        if p.exists():
+            return p.read_text("utf-8")
+        raise ServiceError(f"football-data.co.uk'tan indirilemedi: {e}") from e
+    p.write_text(text, "utf-8")
+    return text
+
+
+def _f(row, *keys):
+    for k in keys:
+        v = (row.get(k) or "").strip()
+        if v:
+            try:
+                x = float(v)
+                if x > 1.0:
+                    return x
+            except ValueError:
+                pass
+    return None
+
+
+def _trip(row, a, b, c):
+    t = [_f(row, k) for k in (a, b, c)]
+    return t if all(t) else None
+
+
+def parse_csv(text: str) -> list[dict]:
+    out = []
+    for row in csv.DictReader(io.StringIO(text)):
+        row = {(k or "").strip(): v for k, v in row.items()}
+        try:
+            d = row.get("Date", "").strip()
+            dt = datetime.strptime(d, "%d/%m/%Y" if len(d.split("/")[-1]) == 4 else "%d/%m/%y")
+            h, a = int(row["FTHG"]), int(row["FTAG"])
+        except (ValueError, KeyError, TypeError):
+            continue  # oynanmamış ya da bozuk satır
+        ht = None
+        try:
+            ht = (int(row["HTHG"]), int(row["HTAG"]))
+        except (ValueError, KeyError, TypeError):
+            pass
+        m = {
+            "date": dt, "home": row.get("HomeTeam", "").strip(), "away": row.get("AwayTeam", "").strip(),
+            "h": h, "a": a, "ht": ht,
+            "odds": {
+                "pin": _trip(row, "PSH", "PSD", "PSA") or _trip(row, "PH", "PD", "PA"),
+                "avg": _trip(row, "AvgH", "AvgD", "AvgA") or _trip(row, "BbAvH", "BbAvD", "BbAvA"),
+                "max": _trip(row, "MaxH", "MaxD", "MaxA") or _trip(row, "BbMxH", "BbMxD", "BbMxA"),
+                "b365": _trip(row, "B365H", "B365D", "B365A"),
+                "pin_c": _trip(row, "PSCH", "PSCD", "PSCA"),
+                "avg_c": _trip(row, "AvgCH", "AvgCD", "AvgCA"),
+            },
+            "ou": {
+                "pin": [_f(row, "P>2.5"), _f(row, "P<2.5")], "avg": [_f(row, "Avg>2.5", "BbAv>2.5"), _f(row, "Avg<2.5", "BbAv<2.5")],
+                "max": [_f(row, "Max>2.5", "BbMx>2.5"), _f(row, "Max<2.5", "BbMx<2.5")],
+                "b365": [_f(row, "B365>2.5"), _f(row, "B365<2.5")],
+            },
+        }
+        if m["home"] and m["away"] and (m["odds"]["avg"] or m["odds"]["pin"] or m["odds"]["b365"]):
+            out.append(m)
+    out.sort(key=lambda x: x["date"])
+    return out
+
+
+# ---------------------------------------------------------------- sezon içi puan durumu
+def _blank(name):
+    z = lambda: {"played": 0, "goals": {"for": 0, "against": 0}}  # noqa: E731
+    return {"team": {"name": name}, "all": {**z(), "win": 0, "draw": 0, "lose": 0}, "home": z(), "away": z(),
+            "points": 0, "form": ""}
+
+
+def _add(rows, m):
+    for name, gf, ga, side in ((m["home"], m["h"], m["a"], "home"), (m["away"], m["a"], m["h"], "away")):
+        r = rows.setdefault(name, _blank(name))
+        for part in (r["all"], r[side]):
+            part["played"] += 1
+            part["goals"]["for"] += gf
+            part["goals"]["against"] += ga
+        res = "W" if gf > ga else "D" if gf == ga else "L"
+        r["all"]["win" if res == "W" else "draw" if res == "D" else "lose"] += 1
+        r["points"] += 3 if res == "W" else 1 if res == "D" else 0
+        r["form"] = (r["form"] + res)[-5:]
+
+
+def _ranked(rows):
+    order = sorted(rows.values(), key=lambda r: (-r["points"], -(r["all"]["goals"]["for"] - r["all"]["goals"]["against"])))
+    for i, r in enumerate(order, 1):
+        r["rank"] = i
+    return rows
+
+
+def _event(m, idx):
+    books = []
+    for src, title in (("pin", "Pinnacle"), ("avg", "Piyasa ortalaması"), ("b365", "Bet365")):
+        h2h = m["odds"][src]
+        if not h2h:
+            continue
+        mk = [{"key": "h2h", "outcomes": [{"name": m["home"], "price": h2h[0]}, {"name": "Draw", "price": h2h[1]},
+                                         {"name": m["away"], "price": h2h[2]}]}]
+        ou = m["ou"].get(src)
+        if ou and all(ou):
+            mk.append({"key": "totals", "outcomes": [{"name": "Over", "price": ou[0], "point": 2.5},
+                                                     {"name": "Under", "price": ou[1], "point": 2.5}]})
+        books.append({"key": src, "title": title, "markets": mk})
+        if src == "pin":
+            break  # Pinnacle varsa piyasa olasılığı için onu kullan (en keskin oran)
+    return {"id": f"bt-{idx}", "home_team": m["home"], "away_team": m["away"],
+            "commence_time": m["date"].strftime("%Y-%m-%dT12:00:00Z"), "bookmakers": books}
+
+
+def _stake_price(m, code, src):
+    """Seçim için yatırım yapılacak oran (seçilen kaynaktan; yoksa piyasa ortalaması)."""
+    i = {"1": 0, "X": 1, "2": 2}.get(code)
+    for s in (src, "avg", "b365", "pin"):
+        if i is not None and m["odds"].get(s):
+            return m["odds"][s][i]
+        if code.startswith(("Ü", "A")) and m["ou"].get(s) and all(m["ou"][s]):
+            return m["ou"][s][0 if code[0] == "Ü" else 1]
+    return None
+
+
+# ---------------------------------------------------------------- test
+STRATS = [
+    ("güvenli", "Güvenli seviye", "Oran 1.20–1.65, olasılık en az %68"),
+    ("orta", "Orta risk", "Oran 1.65–2.40, olasılık en az %48"),
+    ("yüksek", "Yüksek oran", "Oran 2.40–7.00, değer en az %3"),
+    ("deger", "Değerli seçimler", "Değeri en az %5 olan en iyi seçim (1X2 ve alt/üst)"),
+    ("favori", "Hep favori (karşılaştırma)", "Her maçta en düşük oranlı sonuca oynamak"),
+]
+
+
+def _new_stat():
+    return {"n": 0, "won": 0, "push": 0, "profit": 0.0, "exp": 0.0, "odds": 0.0, "curve": []}
+
+
+def run(div: str, seasons: list[str], weight: float = 0.6, crit: dict | None = None, stake: str = "avg",
+        warmup: int = 4) -> dict:
+    crit = crit or make_crit()
+    stats = {k: _new_stat() for k, *_ in STRATS}
+    calib = {"1X2": [[0, 0.0, 0] for _ in range(10)], "Ü2.5": [[0, 0.0, 0] for _ in range(10)]}
+    rows_ll = []  # (piyasa olasılıkları, model olasılıkları, sonuç indeksi)
+    per_season, skipped, total, messages = [], 0, 0, []
+    for season in sorted(seasons):
+        try:
+            matches = parse_csv(fetch_csv(div, season))
+        except ServiceError as e:
+            messages.append(str(e))
+            continue
+        table: dict[str, dict] = {}
+        s_bets = 0
+        for idx, m in enumerate(matches):
+            total += 1
+            hr, ar = table.get(m["home"]), table.get(m["away"])
+            ready = hr and ar and hr["all"]["played"] >= warmup and ar["all"]["played"] >= warmup \
+                and hr["home"]["played"] and ar["away"]["played"]
+            if not ready:
+                skipped += 1
+                _add(table, m)
+                continue
+            _ranked(table)
+            prof = league_profile(list(table.values()))
+            ev = _event(m, f"{season}-{idx}")
+            res = analyse(ev, {"ok": 1}, prof, lambda n: table.get(n), weight, None, crit, ht=False)
+            _add(table, m)  # maç sonucu ancak tahminden SONRA tabloya eklenir
+            if res.get("error"):
+                skipped += 1
+                continue
+            outcome = 0 if m["h"] > m["a"] else 1 if m["h"] == m["a"] else 2
+            mk = res["market"].get("h2h", {}).get("fair")
+            if mk:
+                rows_ll.append((mk, res["poisson"]["h2h"], outcome))
+            for i, p in enumerate(res["final"]["h2h"]):
+                b = calib["1X2"][min(9, int(p * 10))]
+                b[0] += 1; b[1] += p; b[2] += int(outcome == i)
+            po = res["final"]["totals"][0]
+            b = calib["Ü2.5"][min(9, int(po * 10))]
+            b[0] += 1; b[1] += po; b[2] += int(m["h"] + m["a"] > 2.5)
+
+            picks = [p for p in res["picks"] if p["market"] in ("1X2", "Alt/Üst")]
+            for p in picks:
+                p["price"] = _stake_price(m, p["code"], stake)
+                p["edge"] = p["price"] * p["prob"] - 1 if p["price"] else None
+            chosen = {}
+            for name, _d, (lo, hi), pmin, emin, sort in TIERS:
+                c = [p for p in picks if p["price"] and lo <= p["price"] <= hi and p["prob"] >= pmin
+                     and p["edge"] is not None and p["edge"] >= emin]
+                if c:
+                    chosen[name] = max(c, key=lambda p: p["prob"] if sort == "prob" else p["edge"])
+            v = [p for p in picks if p["edge"] is not None and p["edge"] >= 0.05]
+            if v:
+                chosen["deger"] = max(v, key=lambda p: p["edge"])
+            fav = [p for p in picks if p["market"] == "1X2" and p["price"]]
+            if fav:
+                chosen["favori"] = min(fav, key=lambda p: p["price"])
+            for name, p in chosen.items():
+                st = settle_one(p["code"], m["h"], m["a"], m["ht"])
+                S = stats[name]
+                if st == "iade":
+                    S["push"] += 1
+                    continue
+                S["n"] += 1
+                S["exp"] += p["prob"]
+                S["odds"] += p["price"]
+                if st == "kazandı":
+                    S["won"] += 1
+                    S["profit"] += p["price"] - 1
+                else:
+                    S["profit"] -= 1
+                S["curve"].append((m["date"].strftime("%Y-%m-%d"), round(S["profit"], 2)))
+                s_bets += 1
+        per_season.append({"season": season, "matches": len(matches), "bets": s_bets})
+
+    def summary(S):
+        n = S["n"]
+        curve = S["curve"]
+        if len(curve) > 300:  # grafiği hafiflet
+            step = len(curve) / 300
+            curve = [curve[int(i * step)] for i in range(300)] + [curve[-1]]
+        return {"n": n, "won": S["won"], "push": S["push"], "hit": S["won"] / n if n else None,
+                "expected_hit": S["exp"] / n if n else None, "avg_odds": S["odds"] / n if n else None,
+                "profit": round(S["profit"], 2), "roi": S["profit"] / n if n else None, "curve": curve}
+
+    return {
+        "div": div, "league": DIVS[div][1], "country": DIVS[div][0], "seasons": per_season,
+        "stake": STAKE_SOURCES.get(stake, stake), "weight": weight, "criteria": crit,
+        "matches": total, "predicted": total - skipped, "skipped": skipped, "messages": messages,
+        "strategies": [{"key": k, "name": n, "desc": d, **summary(stats[k])} for k, n, d in STRATS],
+        "calibration": {k: [{"lo": i / 10, "n": c[0], "pred": c[1] / c[0] if c[0] else None,
+                             "actual": c[2] / c[0] if c[0] else None} for i, c in enumerate(v)] for k, v in calib.items()},
+        "weights": weight_scan(rows_ll),
+    }
+
+
+def weight_scan(rows) -> dict:
+    """Maç sonucu olasılıklarının log kaybı: piyasa payı %0..%100. Düşük olan daha iyi tahmin eder."""
+    if not rows:
+        return {"scan": [], "best": None}
+    scan = []
+    for w10 in range(0, 11):
+        w = w10 / 10
+        ll = 0.0
+        for mk, pm, o in rows:
+            p = w * mk[o] + (1 - w) * pm[o]
+            ll -= math.log(max(p, 1e-6))
+        scan.append({"w": w, "logloss": round(ll / len(rows), 4)})
+    best = min(scan, key=lambda x: x["logloss"])
+    return {"scan": scan, "best": best["w"], "n": len(rows)}
