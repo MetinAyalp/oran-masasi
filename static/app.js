@@ -649,6 +649,14 @@ $('#presetSave').addEventListener('click', () => {
 $('#presetSel').addEventListener('change', e => { const c = S.presets[e.target.value]; if (c) { writeCrit(c); runBuilder(); } });
 $('#presetDel').addEventListener('click', () => { const n = $('#presetSel').value; if (n) { delete S.presets[n]; store.set('presets', S.presets); renderPresets(); } });
 
+$('#themeBtn').addEventListener('click', () => {
+  const root = document.documentElement;
+  const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  root.dataset.theme = dark ? 'light' : 'dark';
+  store.set('theme', root.dataset.theme);
+  toast(dark ? 'Açık mod' : 'Koyu mod');
+  drawCurve();
+});
 $('#slipBtn').addEventListener('click', () => { S.pmode = 'slip'; renderPanel(); openPanel(); });
 $('#slipClose').addEventListener('click', closePanel);
 $('#scrim').addEventListener('click', closePanel);
