@@ -57,3 +57,15 @@ def test_endpoint(monkeypatch, tmp_path):
     r = c.get("/api/backtest", params={"div": "T1", "seasons": "2425", "stake": "pin", "form": "false"}).json()
     assert r["stake"] == "Pinnacle" and r["criteria"]["form"] is False and r["predicted"] > 100
     assert c.get("/api/backtest", params={"div": "XX", "seasons": "2425"}).status_code == 400
+
+
+def test_upload_csv(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from app import main, services
+    monkeypatch.setattr(backtest, "FD_CACHE", tmp_path / "fd")
+    c = TestClient(main.app)
+    r = c.post("/api/backtest/upload", content=season_csv("u").encode("utf-8"))
+    assert r.status_code == 200 and r.json()["div"] == "T1" and r.json()["season"] == "2425"
+    assert {"div": "T1", "season": "2425"} in backtest.available()
+    assert backtest.fetch_csv("T1", "2425").startswith("Div,")        # kayıtlı dosya, ağ yok
+    assert c.post("/api/backtest/upload", content=b"a,b\n1,2\n").status_code == 400

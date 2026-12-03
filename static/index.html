@@ -132,6 +132,12 @@
         <div class="crit-row"><span class="lab">Sezonlar</span><div class="checks" id="btSeasons"></div></div>
         <div class="critsum"><span class="lab">Kriterler</span><span id="btCrit"></span><button class="btn small soft" data-tab="criteria">Değiştir</button></div>
         <div class="bar"><button class="btn" id="btRun">Testi çalıştır</button><span class="hint" id="btNote"></span></div>
+        <details class="btup"><summary>İndirme olmuyorsa: CSV dosyalarını elle ekleyin</summary>
+          <p class="hint">İnternet sağlayıcınız siteyi engelliyorsa uygulama dosyayı indiremez. Aşağıdaki bağlantıları Chrome'da açıp dosyaları indirin, sonra buraya yükleyin. Lig ve sezon dosyadan otomatik tanınır.</p>
+          <div id="btLinks" class="btlinks"></div>
+          <label class="btn soft small upl">CSV yükle<input type="file" id="btFile" accept=".csv,text/csv" multiple hidden></label>
+          <p class="hint" id="btSaved"></p>
+        </details>
       </div>
       <div id="btOut"></div>
     </section>

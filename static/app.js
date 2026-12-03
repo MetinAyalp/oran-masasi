@@ -756,7 +756,28 @@ async function initBacktest() {
   $('#btStake').innerHTML = Object.entries(o.stakes).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('');
   $('#btStake').value = saved.stake || 'avg';
   const def = saved.seasons || o.seasons.slice(1, 3).map(x => x.code);
+  renderBtLinks();
   $('#btSeasons').innerHTML = o.seasons.map(x => `<label><input type="checkbox" value="${esc(x.code)}" ${def.includes(x.code) ? 'checked' : ''}> ${esc(x.label)}${x.current ? ' (sürüyor)' : ''}</label>`).join('');
+}
+function renderBtLinks() {
+  const o = S.btOpt; if (!o) return;
+  const div = $('#btDiv').value, seasons = $$('#btSeasons input:checked').map(i => i.value);
+  const list = (seasons.length ? seasons : o.seasons.slice(1, 3).map(x => x.code));
+  $('#btLinks').innerHTML = list.map(c => `<a href="${esc(o.base)}/${esc(c)}/${esc(div)}.csv" target="_blank" rel="noopener">${esc(div)} · ${esc(c.slice(0, 2))}/${esc(c.slice(2))} indir</a>`).join('');
+  const saved = (o.saved || []).filter(x => x.div === div).map(x => x.season.slice(0, 2) + '/' + x.season.slice(2));
+  $('#btSaved').textContent = saved.length ? `Bilgisayarda kayıtlı: ${saved.join(', ')}` : 'Bu lig için kayıtlı dosya yok.';
+}
+async function uploadCsv(files) {
+  let ok = 0;
+  for (const f of files) {
+    try {
+      const r = await fetch('/api/backtest/upload', {method: 'POST', body: await f.arrayBuffer()});
+      const js = await r.json();
+      if (!r.ok) throw new Error(js.detail || 'Yüklenemedi');
+      ok++; toast(`${js.league} ${js.season.slice(0, 2)}/${js.season.slice(2)} eklendi (${js.matches} maç)`);
+    } catch (e) { toast(`${f.name}: ${e.message}`); }
+  }
+  if (ok) { S.btOpt = null; await initBacktest(); }
 }
 function renderBtCrit() { const el = $('#btCrit'); if (el) el.innerHTML = $('#critSum').innerHTML.replace(/<span class="ctag">Sakatlık<\/span>/, ''); }
 async function runBacktest() {
@@ -928,6 +949,8 @@ document.addEventListener('change', e => {
   else if (e.target.dataset?.cpname) cpCall(`/api/coupons/${e.target.dataset.cpname}`, 'PATCH', {name: e.target.value.trim() || 'Kupon'});
   else if (e.target.dataset?.cpstake) { store.set('stake', +e.target.value || 0); cpCall(`/api/coupons/${e.target.dataset.cpstake}`, 'PATCH', {stake: +e.target.value || 0}); }
   else if (e.target.dataset?.cpno) cpCall(`/api/coupons/${e.target.dataset.cpno}`, 'PATCH', {iddaa_no: e.target.value.trim()});
+  else if (e.target.id === 'btFile') { uploadCsv([...e.target.files]); e.target.value = ''; }
+  else if (e.target.id === 'btDiv' || e.target.closest?.('#btSeasons')) renderBtLinks();
   else if (e.target.dataset?.crit) { S.crit[e.target.dataset.crit] = e.target.checked; renderCrit(); }
   else if (e.target.id === 'srcSel') { S.src = e.target.value; store.set('src', S.src); renderAll(); if (S.daily) runDaily(false); }
 });

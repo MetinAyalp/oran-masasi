@@ -5,7 +5,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -586,7 +586,21 @@ async def no_cache(request, call_next):
 def backtest_options():
     from . import backtest
     return {"leagues": [{"div": k, "country": c, "name": n} for k, (c, n) in backtest.DIVS.items()],
-            "seasons": backtest.season_codes(6), "stakes": backtest.STAKE_SOURCES, "odds_to_div": backtest.ODDS_TO_DIV}
+            "seasons": backtest.season_codes(6), "stakes": backtest.STAKE_SOURCES, "odds_to_div": backtest.ODDS_TO_DIV,
+            "saved": backtest.available(), "base": backtest.BASE}
+
+
+@app.post("/api/backtest/upload")
+async def backtest_upload(request: Request):
+    """Tarayıcıdan indirilen football-data CSV dosyalarını ekler (ham dosya gövdesi)."""
+    from . import backtest
+    raw = await request.body()
+    if not raw or len(raw) > 5_000_000:
+        raise HTTPException(400, "Dosya boş ya da çok büyük.")
+    try:
+        return backtest.import_csv(raw)
+    except ServiceError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/backtest")

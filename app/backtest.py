@@ -19,6 +19,9 @@ from .services import CACHE, ServiceError
 from .store import settle_one
 
 BASE = "https://www.football-data.co.uk/mmz4281"
+BASE_HTTP = "http://www.football-data.co.uk/mmz4281"
+HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+                         "Chrome/131.0 Safari/537.36", "Accept": "text/csv,text/plain,*/*", "Accept-Language": "tr,en;q=0.8"}
 FD_CACHE = CACHE / "fd"
 
 DIVS = {
@@ -60,22 +63,66 @@ def fetch_csv(div: str, season: str) -> str:
     current = season == season_codes(1)[0]["code"]
     if p.exists() and (not current or time.time() - p.stat().st_mtime < 12 * 3600):
         return p.read_text("utf-8")
-    try:
-        r = httpx.get(f"{BASE}/{season}/{div}.csv", timeout=30, follow_redirects=True)
-        if r.status_code == 404:
-            raise ServiceError(f"{season[:2]}/{season[2:]} sezonu için veri yok.")
-        r.raise_for_status()
-        raw = r.content
+    last = None
+    for url in (f"{BASE}/{season}/{div}.csv", f"{BASE}/{season}/{div}.csv", f"{BASE_HTTP}/{season}/{div}.csv"):
         try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = raw.decode("latin-1")
-    except (httpx.HTTPError, ServiceError) as e:
-        if p.exists():
-            return p.read_text("utf-8")
-        raise ServiceError(f"football-data.co.uk'tan indirilemedi: {e}") from e
-    p.write_text(text, "utf-8")
-    return text
+            r = httpx.get(url, timeout=30, follow_redirects=True, headers=HEADERS)
+            if r.status_code == 404:
+                raise ServiceError(f"{season[:2]}/{season[2:]} sezonu için veri yok.")
+            r.raise_for_status()
+            text = decode(r.content)
+            if "HomeTeam" not in text[:2000]:
+                raise ServiceError("İndirilen dosya CSV değil (site erişimi engellemiş olabilir).")
+            p.write_text(text, "utf-8")
+            return text
+        except ServiceError:
+            raise
+        except httpx.HTTPError as e:
+            last = e
+            time.sleep(1)
+    if p.exists():
+        return p.read_text("utf-8")
+    raise ServiceError(
+        f"football-data.co.uk'a bağlanılamadı ({last.__class__.__name__}). İnternet sağlayıcınız bu siteyi engelliyor olabilir. "
+        f"Çözüm: dosyayı tarayıcıdan indirip bu ekrandaki 'CSV yükle' ile ekleyin: {BASE}/{season}/{div}.csv")
+
+
+def decode(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def import_csv(raw: bytes) -> dict:
+    """Elle yüklenen football-data CSV'sini tanır (lig ve sezon) ve önbelleğe koyar."""
+    text = decode(raw)
+    rows = list(csv.DictReader(io.StringIO(text)))
+    if not rows or "HomeTeam" not in rows[0]:
+        raise ServiceError("Bu dosya football-data.co.uk biçiminde değil (HomeTeam sütunu yok).")
+    div = (rows[0].get("Div") or rows[0].get("\ufeffDiv") or "").strip()
+    if div not in DIVS:
+        raise ServiceError(f"Dosyadaki lig kodu ({div or '?'}) desteklenmiyor.")
+    ms = parse_csv(text)
+    if not ms:
+        raise ServiceError("Dosyada oynanmış maç bulunamadı.")
+    first = ms[0]["date"]
+    y = first.year if first.month >= 7 else first.year - 1
+    season = f"{y % 100:02d}{(y + 1) % 100:02d}"
+    FD_CACHE.mkdir(parents=True, exist_ok=True)
+    (FD_CACHE / f"{season}_{div}.csv").write_text(text, "utf-8")
+    return {"div": div, "league": DIVS[div][1], "season": season, "matches": len(ms)}
+
+
+def available() -> list[dict]:
+    """Bilgisayarda kayıtlı CSV'ler."""
+    out = []
+    if FD_CACHE.exists():
+        for f in sorted(FD_CACHE.glob("*.csv")):
+            season, _, div = f.stem.partition("_")
+            if div in DIVS:
+                out.append({"div": div, "season": season})
+    return out
 
 
 def _f(row, *keys):
