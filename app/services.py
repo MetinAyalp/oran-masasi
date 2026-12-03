@@ -52,6 +52,7 @@ def settings() -> dict:
         "regions": (env.get("ODDS_REGIONS") or "eu").strip(),
         "odds_ttl": num("ODDS_CACHE_MINUTES", 120),
         "odds_reserve": num("ODDS_RESERVE", 50),
+        "injuries": (env.get("USE_INJURIES") or "1").strip().lower() not in ("0", "false", "hayir"),
         "football_reserve": num("FOOTBALL_RESERVE", 10),
         "stats_ttl": num("STATS_CACHE_HOURS", 12),
     }
@@ -61,7 +62,7 @@ def save_settings(data: dict) -> None:
     ENV.touch(exist_ok=True)
     names = {"odds_key": "ODDS_API_KEY", "football_key": "API_FOOTBALL_KEY", "regions": "ODDS_REGIONS",
              "odds_ttl": "ODDS_CACHE_MINUTES", "stats_ttl": "STATS_CACHE_HOURS",
-             "odds_reserve": "ODDS_RESERVE", "football_reserve": "FOOTBALL_RESERVE"}
+             "odds_reserve": "ODDS_RESERVE", "football_reserve": "FOOTBALL_RESERVE", "injuries": "USE_INJURIES"}
     for k, env in names.items():
         if k in data and data[k] is not None:
             set_key(str(ENV), env, str(data[k]).strip(), quote_mode="never")
@@ -230,3 +231,10 @@ def af_fixture_extra(fixture_id: int, near_kickoff: bool):
         except ServiceError as e:
             out["lineups_error"] = str(e)
     return out
+
+
+def af_injuries_on(league_id: int, season: int, day: str):
+    """Bir ligin belirli bir gündeki maçları için bildirilen sakatlık ve cezalar (1 istek, 6 saat önbellek)."""
+    v, _ = cached(f"inj:{league_id}:{season}:{day}", 6 * 3600,
+                  lambda: _af_get("/injuries", league=league_id, season=season, date=day))
+    return v

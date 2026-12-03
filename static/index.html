@@ -149,6 +149,7 @@
       <label>Oran kredisi koruma sınırı<input type="number" name="odds_reserve" min="0"></label>
       <label>API-Football günlük koruma sınırı<input type="number" name="football_reserve" min="0"></label>
     </div>
+    <label class="inline"><input type="checkbox" name="injuries"> Sakatlık ve cezaları modele kat (lig başına günde en fazla 2 API-Football isteği)</label>
     <p class="hint">Kalan kredi koruma sınırına inince uygulama yeni istek atmaz, önbellekteki son verileri gösterir. Bir ligin oranları bölge başına 2 kredi harcar; lig listesi ücretsizdir. "Yenile" önbelleği atlar ve kredi harcar.</p>
     <div class="row gap end"><button class="btn soft" value="cancel">Vazgeç</button><button class="btn" id="setSave" value="default">Kaydet</button></div>
   </form>

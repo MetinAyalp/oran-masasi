@@ -57,3 +57,11 @@ def test_halftime_markets():
     ms1 = sum(v for k, v in ht["htft"].items() if k.endswith("/1"))
     assert abs(ms1 - full[0]) < 0.01  # iki yarının toplamı tam maç sonucunu vermeli
     assert 0.6 < ht["ht_over05"] < 0.8 and ht["ht_over15"] < ht["ht_over05"]
+
+
+def test_adjustments_direction():
+    from app.model import adjustments
+    def team(form, pts, played=10):
+        return {"form": form, "points": pts, "all": {"played": played}}
+    mh, ma, _ = adjustments(team("WWWWW", 25), team("LLLLL", 5), [], [{"type": "Missing Fixture"}] * 3)
+    assert mh > 1 and ma < 1  # formda, puanı yüksek ve eksiksiz takım avantajlı

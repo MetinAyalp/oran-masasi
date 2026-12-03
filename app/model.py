@@ -214,8 +214,95 @@ def form_points(form: str | None) -> float | None:
     return round(sum(f) / (3 * len(f)), 3) if f else None
 
 
+def _clamp(x, lo, hi):
+    return max(lo, min(hi, x))
+
+
+def _pct(x):
+    return f"%{x * 100:.0f}"
+
+
+def injury_weight(items: list[dict]) -> float:
+    """Oynamayacak = 1, şüpheli = 0.5."""
+    return sum(1.0 if (i.get("type") or "").startswith("Missing") else 0.5 for i in items)
+
+
+def adjustments(st_h, st_a, inj_h, inj_a):
+    """Form, puan ortalaması ve sakatlıklardan gol beklentisi çarpanları ve açıklamaları."""
+    mh = ma = 1.0
+    notes = []
+    fh, fa = form_points(st_h.get("form")) if st_h else None, form_points(st_a.get("form")) if st_a else None
+    if fh is not None and fa is not None:
+        kh, ka = _clamp(1 + 0.16 * (fh - 0.45), 0.92, 1.08), _clamp(1 + 0.16 * (fa - 0.45), 0.92, 1.08)
+        mh, ma = mh * kh, ma * ka
+        notes.append(("form", kh, ka))
+    if st_h and st_a and st_h["all"]["played"] and st_a["all"]["played"]:
+        d = st_h["points"] / st_h["all"]["played"] - st_a["points"] / st_a["all"]["played"]
+        k = _clamp(1 + 0.04 * d, 0.94, 1.06)
+        mh, ma = mh * k, ma / k
+        notes.append(("puan", k, 1 / k))
+    if inj_h is not None and inj_a is not None:
+        wh, wa = injury_weight(inj_h), injury_weight(inj_a)
+        ah, aa = max(0.88, 1 - 0.025 * wh), max(0.88, 1 - 0.025 * wa)   # eksik oyuncu hücumu zayıflatır
+        dh, da = min(1.06, 1 + 0.012 * wh), min(1.06, 1 + 0.012 * wa)   # ve rakibin işini kolaylaştırır
+        mh, ma = mh * ah * da, ma * aa * dh
+        notes.append(("sakatlık", ah * da, aa * dh))
+    return mh, ma, notes
+
+
+def explain(home, away, mkt, st_h, st_a, prof, inj_h, inj_a, lh, la, source, notes, pm):
+    """Maç panelinde gösterilecek kısa gerekçeler."""
+    out = []
+    if "h2h" in mkt:
+        f = mkt["h2h"]["fair"]
+        out.append({"k": "Piyasa", "t": f"{mkt['count']} bahis sitesinin kâr payı ayıklanmış ortalaması: "
+                                         f"ev {_pct(f[0])}, beraberlik {_pct(f[1])}, deplasman {_pct(f[2])}."})
+    if st_h and st_a and prof:
+        hh, aa = st_h["home"], st_a["away"]
+        out.append({"k": "Sezon", "t": f"{home} bu sezon evde {hh['played']} maçta maç başı {hh['goals']['for'] / max(1, hh['played']):.1f} gol attı, "
+                                       f"{hh['goals']['against'] / max(1, hh['played']):.1f} yedi. {away} deplasmanda {aa['played']} maçta "
+                                       f"{aa['goals']['for'] / max(1, aa['played']):.1f} attı, {aa['goals']['against'] / max(1, aa['played']):.1f} yedi "
+                                       f"(lig ortalaması: ev {prof['home_avg']:.2f}, deplasman {prof['away_avg']:.2f})."})
+
+        def rec(t):
+            a = t["all"]
+            ppg = t["points"] / a["played"] if a["played"] else 0
+            return f"{t.get('rank', '?')}. sıra, {t.get('points')} puan ({a.get('win', 0)}G {a.get('draw', 0)}B {a.get('lose', 0)}M, maç başı {ppg:.2f})"
+        out.append({"k": "Puan durumu", "t": f"{home}: {rec(st_h)}. {away}: {rec(st_a)}."})
+        if st_h.get("form") and st_a.get("form"):
+            tr = str.maketrans("WDL", "GBM")
+            out.append({"k": "Form", "t": f"Son 5 maç: {home} {st_h['form'][-5:].translate(tr)}, "
+                                          f"{away} {st_a['form'][-5:].translate(tr)} (G galibiyet, B beraberlik, M mağlubiyet)."})
+    if inj_h is None or inj_a is None:
+        out.append({"k": "Sakatlık", "t": "Sakatlık verisi yok (API-Football anahtarı, kota ya da ayar kapalı)."})
+    else:
+        def lst(items):
+            miss = [i["name"] for i in items if (i.get("type") or "").startswith("Missing")]
+            q = [i["name"] for i in items if not (i.get("type") or "").startswith("Missing")]
+            parts = []
+            if miss:
+                parts.append(f"{len(miss)} eksik ({', '.join(miss[:4])}{'…' if len(miss) > 4 else ''})")
+            if q:
+                parts.append(f"{len(q)} şüpheli")
+            return ", ".join(parts) or "eksik yok"
+        out.append({"k": "Sakatlık", "t": f"{home}: {lst(inj_h)}. {away}: {lst(inj_a)}."})
+    if source == "istatistik" and notes:
+        eff = []
+        names = {"form": "form", "puan": "puan ortalaması", "sakatlık": "sakatlıklar"}
+        for n, a, b in notes:
+            if abs(a - 1) >= 0.01 or abs(b - 1) >= 0.01:
+                eff.append(f"{names[n]} ev {(a - 1) * 100:+.0f}% / dep {(b - 1) * 100:+.0f}%")
+        if eff:
+            out.append({"k": "Düzeltme", "t": "Gol beklentisine etkisi: " + "; ".join(eff) + "."})
+    if source == "oran":
+        out.append({"k": "Model", "t": "Bu maç için takım istatistiği eşlenemedi; gol beklentisi oranlardan türetildi."})
+    top = pm["top_scores"][0]
+    out.append({"k": "Sonuç", "t": f"Gol beklentisi {home} {lh:.2f} – {away} {la:.2f}. En olası skor {top['score']} ({_pct(top['p'])})."})
+    return out
+
+
 def analyse(event: dict, standings: dict[str, dict] | None, prof: dict | None,
-            match_team=None, weight_market: float = 0.6) -> dict:
+            match_team=None, weight_market: float = 0.6, injuries=None) -> dict:
     home, away = event["home_team"], event["away_team"]
     mkt = market_summary(event)
     line = mkt.get("totals", {}).get("line", 2.5)
@@ -224,9 +311,14 @@ def analyse(event: dict, standings: dict[str, dict] | None, prof: dict | None,
     if standings and prof and match_team:
         st_h, st_a = match_team(home), match_team(away)
 
+    inj_h = injuries(home) if injuries else None
+    inj_a = injuries(away) if injuries else None
+    notes = []
     source = "istatistik"
     if st_h and st_a and st_h["home"]["played"] and st_a["away"]["played"]:
         lh, la = team_lambdas(st_h, st_a, prof)
+        mh, ma, notes = adjustments(st_h, st_a, inj_h, inj_a)
+        lh, la = max(0.15, lh * mh), max(0.15, la * ma)
     elif "h2h" in mkt:
         lh, la = implied_lambdas(mkt["h2h"]["fair"], mkt.get("totals", {}).get("fair", [None])[0], line)
         source = "oran"
@@ -268,6 +360,8 @@ def analyse(event: dict, standings: dict[str, dict] | None, prof: dict | None,
         "final": final, "line": line, "picks": picks, "suggestion": top,
         "teams": {"home": team_info(st_h), "away": team_info(st_a)},
         "weight_market": w,
+        "why": explain(home, away, mkt, st_h, st_a, prof, inj_h, inj_a, lh, la, source, notes, pm),
+        "injuries": {"home": inj_h, "away": inj_a},
     }
 
 

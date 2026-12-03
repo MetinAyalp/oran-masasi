@@ -260,7 +260,21 @@ function renderPanel() {
       <div class="tm">${esc(m.away)}${ta?.rank ? `<small>${ta.rank}. sıra ${dots(ta.form)}</small>` : ''}</div></div>
     <div class="tipbox"><div><span>${s.edge > 0 ? 'Değerli seçim' : 'En olası seçim'}</span><b>${esc(s.label)}</b><span>olasılık ${pct(s.prob)}${s.edge > 0 ? ' · değer +' + pct(s.edge, 1) : ''}</span></div>
       <div style="text-align:right"><div class="big">${odd(s.price || s.fair)}</div><button class="add" data-add="${esc(m.id)}|${esc(s.code)}">Kupona ekle</button></div></div></div>
+    ${whyHtml(m, c)}
     ${detail(L, m, c)}`;
+}
+function whyHtml(m, c) {
+  const why = m.why || [], s = c.sugg, p = c.h2h;
+  const blend = m.poisson.source === 'istatistik'
+    ? `Son olasılık = %${Math.round(c.we * 100)} piyasa + %${Math.round((1 - c.we) * 100)} istatistik modeli (yukarıdaki kaydırıcıyla değişir): ev ${pct(p[0])}, beraberlik ${pct(p[1])}, deplasman ${pct(p[2])}.`
+    : `Son olasılık oranlardan: ev ${pct(p[0])}, beraberlik ${pct(p[1])}, deplasman ${pct(p[2])}.`;
+  const reason = s.price
+    ? `${esc(s.label)} seçildi: olasılık ${pct(s.prob, 1)} × oran ${odd(s.price)} = ${s.edge > 0 ? 'değer +' + pct(s.edge, 1) + ' (oran, olasılığın gerektirdiğinden yüksek)' : 'değer ' + pct(s.edge, 1)}.`
+    : `${esc(s.label)} seçildi: en yüksek olasılık (${pct(s.prob, 1)}), adil oran ${odd(s.fair)}.`;
+  return `<div class="psec why"><h3>Neden bu tahmin?</h3><ul>
+    ${why.map(w => `<li><b>${esc(w.k)}</b><span>${esc(w.t)}</span></li>`).join('')}
+    <li><b>Birleşim</b><span>${esc(blend)}</span></li>
+    <li class="key"><b>Öneri</b><span>${reason}</span></li></ul></div>`;
 }
 function htftGrid(m, pm) {
   const lab = {'1': 'Ev', 'X': 'Ber.', '2': 'Dep.'}, max = Math.max(...Object.values(pm.htft));
@@ -674,13 +688,15 @@ $('#setBtn').addEventListener('click', () => {
   f.odds_key.value = s.odds_key || ''; f.football_key.value = s.football_key || '';
   f.regions.value = s.regions || 'eu'; f.odds_ttl.value = s.odds_ttl || 120; f.stats_ttl.value = s.stats_ttl || 12;
   f.odds_reserve.value = s.odds_reserve ?? 50; f.football_reserve.value = s.football_reserve ?? 10;
+  f.injuries.checked = s.injuries !== false;
   $('#setDlg').showModal();
 });
 $('#setForm').addEventListener('submit', async e => {
   if (e.submitter?.value !== 'default') return;
   const f = e.target, body = {odds_key: f.odds_key.value, football_key: f.football_key.value, regions: f.regions.value,
     odds_ttl: +f.odds_ttl.value || 120, stats_ttl: +f.stats_ttl.value || 12,
-    odds_reserve: +f.odds_reserve.value || 0, football_reserve: +f.football_reserve.value || 0};
+    odds_reserve: +f.odds_reserve.value || 0, football_reserve: +f.football_reserve.value || 0,
+    injuries: f.injuries.checked};
   try {
     S.status = await api('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
     renderChips(); toast('Ayarlar kaydedildi');

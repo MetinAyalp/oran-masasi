@@ -24,6 +24,8 @@ def client(tmp_path, monkeypatch):
         calls["af"] += 1
         if path == "/leagues":
             return [{"seasons": [{"year": 2026, "current": True}]}]
+        if path == "/injuries":
+            return [{"team": {"name": "Arsenal"}, "player": {"name": "Oyuncu X", "type": "Missing Fixture", "reason": "Diz"}}]
         st = demo.demo_standings("soccer_epl")
         for t in st:  # API-Football adları farklı yazar
             t["team"]["name"] = t["team"]["name"].replace("Manchester", "Man").replace(" and Hove Albion", "")
@@ -42,6 +44,10 @@ def test_live_path(client):
     r = c.get("/api/league/soccer_epl").json()
     assert r["season"] == 2026 and r["matches"]
     assert sum(m["poisson"]["source"] == "istatistik" for m in r["matches"]) >= len(r["matches"]) - 1
+    ars = [m for m in r["matches"] if "Arsenal" in (m["home"], m["away"])]
+    if ars:  # sakatlık gerekçesi maçın açıklamasında görünmeli
+        assert any("Oyuncu X" in w["t"] for w in ars[0]["why"])
+    assert all(any(w["k"] == "Sonuç" for w in m["why"]) for m in r["matches"])
     n = dict(calls)
     c.get("/api/league/soccer_epl")  # önbellekten gelmeli
     assert calls == n

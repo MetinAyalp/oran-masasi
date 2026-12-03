@@ -41,7 +41,7 @@ def status():
         "demo": services.demo_mode(),
         "odds_key": _mask(s["odds_key"]), "football_key": _mask(s["football_key"]),
         "regions": s["regions"], "odds_ttl": s["odds_ttl"], "stats_ttl": s["stats_ttl"],
-        "odds_reserve": s["odds_reserve"], "football_reserve": s["football_reserve"],
+        "odds_reserve": s["odds_reserve"], "football_reserve": s["football_reserve"], "injuries": s["injuries"],
         "quota": QUOTA,
     }
 
@@ -53,6 +53,7 @@ class Settings(BaseModel):
     odds_ttl: int | None = None
     stats_ttl: int | None = None
     odds_reserve: int | None = None
+    injuries: bool | None = None
     football_reserve: int | None = None
 
 
@@ -95,6 +96,39 @@ def _standings(key: str, info: dict, refresh: bool):
         return [], None, f"{e} — tahminler oranlardan türetildi."
 
 
+def _injuries(key: str, info: dict, events: list, season):
+    """Takım adı -> sakatlık listesi döndüren fonksiyon (ya da veri yoksa None) ve bir uyarı."""
+    if services.demo_mode():
+        table = {}
+        for e in events:
+            for i in demo.demo_extra(e["id"], e["home_team"], e["away_team"])["injuries"]:
+                table.setdefault(i["team"]["name"], []).append(
+                    {"name": i["player"]["name"], "type": i["player"]["type"], "reason": i["player"]["reason"]})
+    else:
+        s = settings()
+        if not (s["injuries"] and s["football_key"] and info["af_id"] and season):
+            return None, None
+        now = _now()
+        days = sorted({e["commence_time"][:10] for e in events
+                       if e["commence_time"] <= _iso(now + timedelta(hours=48))})[:2]  # en fazla 2 istek
+        table = {}
+        try:
+            for day in days:
+                for i in services.af_injuries_on(info["af_id"], season, day):
+                    table.setdefault(i["team"]["name"], []).append(
+                        {"name": i["player"]["name"], "type": i["player"].get("type"), "reason": i["player"].get("reason")})
+        except ServiceError as e:
+            return None, f"Sakatlık verisi alınamadı: {e}"
+        if not days:
+            return None, None
+    match = make_matcher([{"team": {"name": n}} for n in table])
+
+    def lookup(team: str):
+        t = match(team)
+        return table.get(t["team"]["name"], []) if t else []
+    return lookup, None
+
+
 def analyse_league(key: str, refresh: bool = False, weight: float = 0.6, events=None) -> dict:
     s = settings()
     if events is not None:
@@ -116,7 +150,10 @@ def analyse_league(key: str, refresh: bool = False, weight: float = 0.6, events=
     prof = league_profile(st) if st else None
     matcher = make_matcher(st) if st else None
     weight = min(1.0, max(0.0, weight))
-    matches = [analyse(e, {"ok": True} if st else None, prof, matcher, weight) for e in events]
+    inj, inj_note = _injuries(key, info, events, season)
+    if inj_note and not warning:
+        warning = inj_note
+    matches = [analyse(e, {"ok": True} if st else None, prof, matcher, weight, inj) for e in events]
     unmatched = sum(1 for m in matches if m.get("poisson", {}).get("source") == "oran") if st else 0
     if st and unmatched:
         warning = f"{unmatched} maçta takım adı puan tablosuyla eşleşmedi; bu maçlarda oran modeli kullanıldı."

@@ -300,3 +300,9 @@ dialog::backdrop{background:#0b0d1266;backdrop-filter:blur(2px)}
 
 .ptab .add{min-width:30px;padding:2px 6px}
 .ptab th,.ptab td{padding:6px 4px}
+
+.why ul{list-style:none;margin:0;padding:0;display:grid;gap:7px}
+.why li{display:grid;grid-template-columns:86px 1fr;gap:8px;font-size:12.5px;line-height:1.45}
+.why li b{font-weight:600;color:var(--muted)}
+.why li.key{background:var(--pri-soft);border-radius:8px;padding:7px 9px;margin-top:2px}
+.why li.key b{color:var(--pri)}
