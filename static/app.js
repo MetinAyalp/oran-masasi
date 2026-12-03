@@ -134,11 +134,13 @@ function renderLeagues() {
   const by = new Map();
   for (const l of list) { if (!by.has(l.country)) by.set(l.country, []); by.get(l.country).push(l); }
   groups.push(...by);
-  $('#leagueList').innerHTML = groups.length ? groups.map(([c, ls]) => `<div class="country">${esc(c)}</div>` + ls.map(l => `
-    <div class="lg ${S.loaded.has(l.key) ? 'on' : ''}">
+  const n = S.order.length;
+  const all = n ? `<div class="lg all ${S.focus ? '' : 'on'}"><button class="name" data-league="*"><span>Tüm yüklü ligler</span><span class="tag">${n}</span></button></div>` : '';
+  $('#leagueList').innerHTML = all + (groups.length ? groups.map(([c, ls]) => `<div class="country">${esc(c)}</div>` + ls.map(l => `
+    <div class="lg ${S.focus === l.key ? 'on' : ''} ${S.loaded.has(l.key) ? 'loaded' : ''}">
       <button class="star ${S.favs.has(l.key) ? 'on' : ''}" data-fav="${esc(l.key)}" aria-label="Favori">★</button>
       <button class="name" data-league="${esc(l.key)}"><span>${esc(l.name)}</span>${l.af_id ? '' : '<span class="tag" title="İstatistik eşlemesi yok; oran modeli kullanılır">oran</span>'}</button>
-    </div>`).join('')).join('') : '<p class="muted pad">Eşleşen lig yok.</p>';
+    </div>`).join('')).join('') : '<p class="muted pad">Eşleşen lig yok.</p>');
 }
 
 async function loadLeague(key, refresh = false) {
@@ -158,6 +160,7 @@ async function loadLeague(key, refresh = false) {
 }
 function unloadLeague(key) {
   S.loaded.delete(key); S.order = S.order.filter(k => k !== key);
+  if (S.focus === key) S.focus = null;
   if (S.tableKey === key) S.tableKey = S.order[0] || null;
   renderAll();
 }
@@ -284,7 +287,7 @@ function renderMatches() {
     el.innerHTML = `<div class="empty card"><b>Bir lig seçin</b>Soldaki listeden lig seçtiğinizde maçlar, oranlar ve tahminler burada listelenir. Yıldızladığınız ligler her açılışta otomatik yüklenir.</div>`;
     return;
   }
-  el.innerHTML = S.order.map(k => {
+  el.innerHTML = (S.focus && S.loaded.has(S.focus) ? [S.focus] : S.order).map(k => {
     const L = S.loaded.get(k), lg = L.league || {};
     const head = `<div class="lhead"><h2>${esc(lg.name)}</h2><span class="meta">${esc(lg.country)}${L.season && L.season !== 'demo' ? ' · ' + esc(L.season) + ' sezonu' : ''}${L.fetched ? ' · oranlar ' + ago(L.fetched) : ''}${L.matches ? ' · ' + L.matches.length + ' maç' : ''}</span>
       <button class="btn small ghost" data-refresh="${esc(k)}">Yenile</button><button class="btn small ghost" data-unload="${esc(k)}">Kaldır</button></div>`;
@@ -571,7 +574,11 @@ function renderAll() {
 document.addEventListener('click', async e => {
   const t = e.target.closest('button,[data-open]'); if (!t) return;
   const d = t.dataset;
-  if (d.league) { S.loaded.has(d.league) ? document.getElementById('tab-matches').scrollIntoView() : loadLeague(d.league); switchTab('matches'); }
+  if (d.league) {
+    S.focus = d.league === '*' ? null : d.league;
+    switchTab('matches'); window.scrollTo({top: 0});
+    if (S.focus && !S.loaded.has(S.focus)) loadLeague(S.focus); else { renderLeagues(); renderMatches(); }
+  }
   else if (d.fav) { S.favs.has(d.fav) ? S.favs.delete(d.fav) : S.favs.add(d.fav); store.set('favs', [...S.favs]); renderLeagues(); }
   else if (d.refresh) {
     if (!S.status?.demo && S.confirmRefresh !== d.refresh) { S.confirmRefresh = d.refresh; toast(`Yenile önbelleği atlar ve yaklaşık ${2 * (S.status?.regions || 'eu').split(',').length} kredi harcar. Onaylamak için tekrar basın.`); return; }
