@@ -311,15 +311,30 @@ def _seed_demo_history():
     _settle_demo(lams)
 
 
+def _due_rows():
+    """Sonuçlanmayı bekleyen tahmin kayıtları ve oynanmış kupon seçimleri, tek listede."""
+    rows = [{**r, "_kind": "pred"} for r in store.pending()]
+    rows += [{**r, "_kind": "item"} for r in store.pending_items()]
+    return rows
+
+
+def _set_result(r, st, score, ht=None):
+    if r["_kind"] == "pred":
+        store.set_result(r["pid"], st, score, ht)
+    else:
+        store.item_result(r["id"], st, score, ht)
+
+
 def _settle_demo(lams=None):
     now = _iso(_now())
-    for r in store.pending():
+    for r in _due_rows():
         if r["kickoff"] > now:
             continue
         lam = (lams or {}).get(r["event_id"], (1.45, 1.15))
         h, a, ht = demo.simulate_score(r["event_id"], lam)
         st = store.settle_one(r["code"], h, a, ht)
-        store.set_result(r["pid"], st or "sonuçsuz", f"{h}-{a}", f"{ht[0]}-{ht[1]}")
+        _set_result(r, st or "sonuçsuz", f"{h}-{a}", f"{ht[0]}-{ht[1]}")
+    store.refresh_coupon_states()
 
 
 def _halftimes(sport_key: str, rows: list[dict]) -> dict:
@@ -346,7 +361,16 @@ def _halftimes(sport_key: str, rows: list[dict]) -> dict:
 
 
 @app.post("/api/settle")
-def settle(refresh: bool = False):
+def settle(refresh: bool = False, live: bool = False):
+    """live=true: kullanıcı açıkça istedi; kayıtlı modda da skorlar bir kez çekilir (lig başına ~2 kredi, 6 saat önbellek)."""
+    tok = services.ALLOW_LIVE.set(live)
+    try:
+        return _settle(refresh)
+    finally:
+        services.ALLOW_LIVE.reset(tok)
+
+
+def _settle(refresh: bool = False):
     demo_on = services.demo_mode()
     store.use(demo_on)
     if demo_on:
@@ -356,7 +380,7 @@ def settle(refresh: bool = False):
         return {"settled": 0, "errors": ["Kayıtlı veri modunda sonuçlar güncellenmez (kredi harcamamak için). "
                                          "Sonuçları almak için sağ üstten Canlı moda geçin."], "quota": QUOTA}
     now = _now()
-    due = [r for r in store.pending() if r["kickoff"] < _iso(now - timedelta(hours=2, minutes=15))]
+    due = [r for r in _due_rows() if r["kickoff"] < _iso(now - timedelta(hours=2, minutes=15))]
     by_sport: dict[str, list] = {}
     for r in due:
         by_sport.setdefault(r["sport_key"], []).append(r)
@@ -374,7 +398,7 @@ def settle(refresh: bool = False):
             old = r["kickoff"] < _iso(now - timedelta(days=3))
             if not ev or not ev.get("completed") or not ev.get("scores"):
                 if old:
-                    store.set_result(r["pid"], "sonuçsuz", None)
+                    _set_result(r, "sonuçsuz", None)
                 continue
             sc = {s["name"]: int(float(s["score"])) for s in ev["scores"]}
             h, a = sc.get(ev["home_team"]), sc.get(ev["away_team"])
@@ -384,11 +408,124 @@ def settle(refresh: bool = False):
             st = store.settle_one(r["code"], h, a, ht)
             if st is None:
                 if old:
-                    store.set_result(r["pid"], "sonuçsuz", f"{h}-{a}")
+                    _set_result(r, "sonuçsuz", f"{h}-{a}")
                 continue
-            store.set_result(r["pid"], st, f"{h}-{a}", f"{ht[0]}-{ht[1]}" if ht else None)
+            _set_result(r, st, f"{h}-{a}", f"{ht[0]}-{ht[1]}" if ht else None)
             done += 1
+    store.refresh_coupon_states()
     return {"settled": done, "errors": errors, "quota": QUOTA}
+
+
+# ---------------------------------------------------------------- kuponlar
+class CouponIn(BaseModel):
+    name: str | None = None
+    stake: float | None = None
+    odds: float | None = None
+    iddaa_no: str | None = None
+    note: str | None = None
+    status: str | None = None
+
+
+class ItemIn(BaseModel):
+    event_id: str
+    sport_key: str
+    league: str = ""
+    home: str
+    away: str
+    kickoff: str
+    market: str
+    code: str
+    label: str
+    prob: float
+    price: float | None = None
+    fair: float | None = None
+    mac_kodu: str | None = None
+    mbs: int | None = None
+
+
+class ItemPatch(BaseModel):
+    price: float | None = None
+    mac_kodu: str | None = None
+    mbs: int | None = None
+
+
+def _coupons_payload():
+    return {"coupons": store.coupons(), "summary": store.coupon_summary(), "demo": services.demo_mode()}
+
+
+@app.get("/api/coupons")
+def list_coupons():
+    store.use(services.demo_mode())
+    return _coupons_payload()
+
+
+@app.post("/api/coupons")
+def new_coupon(c: CouponIn):
+    store.use(services.demo_mode())
+    n = len([x for x in store.coupons(False)]) + 1
+    cid = store.coupon_create((c.name or "").strip() or f"Kupon {n}")
+    return {**_coupons_payload(), "created": cid}
+
+
+@app.patch("/api/coupons/{cid}")
+def edit_coupon(cid: int, c: CouponIn):
+    store.use(services.demo_mode())
+    cp = store.coupon_get(cid)
+    if not cp:
+        raise HTTPException(404, "Kupon bulunamadı")
+    data = {k: v for k, v in c.model_dump().items() if v is not None}
+    if data.get("status") == "oynandi":
+        if cp["status"] != "taslak":
+            raise HTTPException(400, "Bu kupon zaten oynanmış.")
+        if not cp["items"]:
+            raise HTTPException(400, "Kupon boş.")
+        stake = data.get("stake", cp["stake"])
+        if not stake or stake <= 0:
+            raise HTTPException(400, "Oynadığınız tutarı girin.")
+        started = [i for i in cp["items"] if i["kickoff"] <= _iso(_now())]
+        if started:
+            raise HTTPException(400, f"{started[0]['home']} – {started[0]['away']} başlamış; başlamış maç kupona eklenemez.")
+        data["played"] = time.time()
+    elif "status" in data and data["status"] not in ("taslak", "iptal"):
+        raise HTTPException(400, "Bu durum elle seçilemez; sonuçlar maç bitince işlenir.")
+    if cp["status"] != "taslak" and set(data) - {"name", "note", "iddaa_no", "odds", "status"}:
+        raise HTTPException(400, "Oynanmış kuponun tutarı değiştirilemez.")
+    store.coupon_update(cid, **data)
+    return _coupons_payload()
+
+
+@app.delete("/api/coupons/{cid}")
+def remove_coupon(cid: int):
+    store.use(services.demo_mode())
+    store.coupon_delete(cid)
+    return _coupons_payload()
+
+
+@app.post("/api/coupons/{cid}/items")
+def add_item(cid: int, it: ItemIn):
+    store.use(services.demo_mode())
+    cp = store.coupon_get(cid)
+    if not cp:
+        raise HTTPException(404, "Kupon bulunamadı")
+    if cp["status"] != "taslak":
+        raise HTTPException(400, "Oynanmış kupona seçim eklenemez. Yeni bir kupon açın.")
+    if not store.item_add(cid, it.model_dump()):
+        raise HTTPException(409, "Bu maçtan kuponda zaten bir seçim var.")
+    return _coupons_payload()
+
+
+@app.patch("/api/coupon-items/{iid}")
+def edit_item(iid: int, p: ItemPatch):
+    store.use(services.demo_mode())
+    store.item_update(iid, **{k: v for k, v in p.model_dump().items() if v is not None or k in p.model_fields_set})
+    return _coupons_payload()
+
+
+@app.delete("/api/coupon-items/{iid}")
+def remove_item(iid: int):
+    store.use(services.demo_mode())
+    store.item_delete(iid)
+    return _coupons_payload()
 
 
 @app.get("/api/history")

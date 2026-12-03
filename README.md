@@ -58,7 +58,7 @@ Anahtarları uygulamadaki **Ayarlar** penceresine girin. Anahtarlar bu klasörde
 - **Değerli oranlar:** Yüklü liglerde değeri pozitif tüm seçimler, en yüksek değerden başlayarak.
 - **Tahmin oluştur:** Kendi kriterleriniz: pazarlar (İY/MS ve kesin skor dahil), oran aralığı, en düşük olasılık ve değer, zaman aralığı, ev sahibi formu, sıra farkı, gol beklentisi. Kriterleri adlandırıp kaydedebilirsiniz.
 - **Puan durumu:** Seçili ligin tablosu ve son beş maç formu.
-- **Kupon:** Seçimleri ekleyin; toplam oran, tutma olasılığı, beklenen getiri ve olası kazanç hesaplanır.
+- **Kuponlar:** İstediğiniz kadar taslak kupon açabilirsiniz ("+ Yeni kupon"). Her seçime iddaa oranını, iddaa bültenindeki maç kodunu ve MBS'yi yazabilirsiniz. MBS kuralına uymayan kupon için uyarı çıkar. Kuponu iddaa'da oynadıktan sonra tutarı yazıp "Oynadım olarak kaydet"e basın; maçlar bitince "Sonuçları kontrol et" ile kupon kendiliğinden kazandı/kaybetti olur ve toplam yatırılan, dönen ve kâr gösterilir. "Kopyala" kuponu maç kodlarıyla birlikte panoya kopyalar.
 
 Lig adının yanındaki yıldız ligi favorilere ekler; favoriler her açılışta otomatik yüklenir.
 

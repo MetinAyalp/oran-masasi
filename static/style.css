@@ -360,3 +360,29 @@ dialog::backdrop{background:#0b0d1266;backdrop-filter:blur(2px)}
 .btt .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:0}
 .btfig{min-height:260px}.calfig{min-height:230px}.wfig{min-height:160px}
 .card.pad h3,.tablecard h3{font-size:15px;margin:2px 0 10px}
+
+/* çoklu kupon */
+.cptabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.cptabs button{border:1px solid var(--line);background:var(--card);border-radius:99px;padding:5px 11px;font-size:12.5px;font-weight:600;cursor:pointer;color:var(--muted)}
+.cptabs button span{display:inline-grid;place-items:center;min-width:18px;height:18px;margin-left:3px;border-radius:99px;background:var(--card2);font-size:11px}
+.cptabs button.on{background:var(--pri-soft);border-color:var(--pri);color:var(--pri)}
+.cptabs .cpnew{border-style:dashed;color:var(--pri)}
+.cphead{display:flex;gap:8px;align-items:center;margin-bottom:10px}
+.cphead .cpname{font-weight:700;font-size:15px}
+.sitem .o small{display:block;font-size:10.5px;font-weight:500;color:var(--muted)}
+.itf{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr 64px;gap:6px;margin-top:6px}
+.itf label{font-size:11px}
+.itf input,.itf select{min-height:32px;padding:4px 8px;font-size:13.5px}
+.cphist{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
+.cphist h3{margin:0;font-size:14px}
+.cpsum{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12.5px;color:var(--muted);margin:10px 0}
+.cpsum b{color:var(--ink)}
+.cprow{border:1px solid var(--line);border-radius:10px;margin-bottom:8px;overflow:hidden}
+.cpline{width:100%;display:flex;justify-content:space-between;gap:10px;align-items:center;background:none;border:0;padding:9px 11px;cursor:pointer;text-align:left}
+.cpline:hover{background:var(--hover)}
+.cpline small{display:block;color:var(--muted);font-size:11.5px}
+.cpline .r{text-align:right;display:grid;gap:3px;justify-items:end}
+.cpitems{padding:6px 11px 11px;display:grid;gap:6px;font-size:12.5px;border-top:1px solid var(--line)}
+.cpitems>div{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.cpitems code{font-size:11px}
+.s-iade,.s-sonuçsuz{color:var(--muted)}

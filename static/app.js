@@ -15,7 +15,7 @@ const S = {
   crit: Object.assign({market: true, goals: true, table: true, form: true, injuries: false, fs: 1, ts: 1, is: 1}, store.get('crit2', {})),
   my: store.get('myOdds', {}), src: store.get('src', 'yabanci'),
   extra: new Map(), daily: null, hist: null, seenValue: new Set(store.get('seen', [])),
-  w: store.get('w', 0.6), favs: new Set(store.get('favs', [])), slip: store.get('slip', []),
+  w: store.get('w', 0.6), favs: new Set(store.get('favs', [])), coupons: [], csum: null, cid: store.get('cid', null), openCp: new Set(),
   presets: store.get('presets', {}), status: null,
 };
 
@@ -146,7 +146,7 @@ async function setMode(mode) {
   renderMode(); renderChips();
   toast({demo: 'Demo modu: örnek veri, kredi harcanmaz', kayitli: 'Kayıtlı mod: kayıtlı gerçek veri, kredi harcanmaz', canli: 'Canlı mod: güncel veri, kredi harcar'}[mode]);
   S.loaded.clear(); S.order = []; S.tableKey = null; S.sel = null; S.daily = null; S.hist = null; S.focus = null;
-  await loadLeagues(); renderAll();
+  await loadLeagues(); renderAll(); loadCoupons();
 }
 async function refreshQuota(showToast) {
   try {
@@ -505,13 +505,36 @@ function findPick(id, code) {
   }
   return null;
 }
-function addSlip(id, code) {
+const JSONH = {'Content-Type': 'application/json'};
+async function loadCoupons() {
+  try { setCoupons(await api('/api/coupons')); } catch (e) { $('#slipBody').innerHTML = `<p class="warn err">${esc(e.message)}</p>`; }
+}
+function setCoupons(js) {
+  S.coupons = js.coupons; S.csum = js.summary;
+  const drafts = S.coupons.filter(c => c.status === 'taslak');
+  if (!drafts.some(c => c.id === S.cid)) S.cid = drafts[0]?.id ?? null;
+  store.set('cid', S.cid);
+  renderSlip();
+}
+async function cpCall(url, method = 'POST', body) {
+  try { const js = await api(url, {method, headers: JSONH, body: body ? JSON.stringify(body) : undefined}); setCoupons(js); return js; }
+  catch (e) { toast(e.message); return null; }
+}
+async function newCoupon(name) {
+  const js = await cpCall('/api/coupons', 'POST', {name: name || ''});
+  if (js) { S.cid = js.created; store.set('cid', S.cid); renderSlip(); }
+  return js?.created;
+}
+async function addSlip(id, code) {
   const f = findPick(id, code); if (!f?.p) return;
-  if (S.slip.some(s => s.mid === id)) { toast('Bu maçtan kuponda zaten bir seçim var.'); return; }
-  S.slip.push({mid: id, code, match: `${f.m.home} – ${f.m.away}`, label: f.p.label, price: f.p.price, fair: f.p.fair,
-    prob: f.p.prob, bookmaker: f.p.bookmaker, time: f.m.time});
-  store.set('slip', S.slip); renderSlip(); toast(`${f.p.label} kupona eklendi ve takibe alındı`);
-  track(f, 'kupon');
+  let cid = S.cid;
+  if (!cid) cid = await newCoupon();
+  if (!cid) return;
+  const p = f.p, mine = S.my[f.m.id + '|' + p.code];
+  const js = await cpCall(`/api/coupons/${cid}/items`, 'POST', {
+    event_id: f.m.id, sport_key: f.L.league.key, league: f.L.league.name, home: f.m.home, away: f.m.away, kickoff: f.m.time,
+    market: p.market, code: p.code, label: p.label, prob: p.prob, price: mine || null, fair: p.fair});
+  if (js) { const cp = S.coupons.find(c => c.id === cid); toast(`${p.label} "${cp?.name}" kuponuna eklendi`); track(f, 'kupon'); }
 }
 async function track(f, source) {
   const p = f.p;
@@ -522,24 +545,68 @@ async function track(f, source) {
       edge: p.edge, source}])});
   } catch {}
 }
-function renderSlip() {
-  $('#slipCount').textContent = S.slip.length; $('#slipCount2').textContent = S.slip.length;
-  if (!S.slip.length) { $('#slipBody').innerHTML = '<p class="muted">Kupon boş. Maç ayrıntılarından ya da tahmin listelerinden seçim ekleyin.</p>'; return; }
-  const odds = S.slip.reduce((a, s) => a * (s.price || s.fair), 1), prob = S.slip.reduce((a, s) => a * s.prob, 1);
-  const stake = +store.get('stake', 100), ev = odds * prob - 1, noPrice = S.slip.some(s => !s.price);
-  $('#slipBody').innerHTML = S.slip.map((s, i) => `<div class="sitem"><div><b>${esc(s.label)}</b><div class="m">${esc(s.match)} · ${esc(fmtTime(s.time).reverse().join(' '))}</div>
-    <div class="m">Olasılık ${pct(s.prob, 1)}${s.bookmaker ? ' · ' + esc(s.bookmaker) : ' · adil oran'}</div></div>
-    <div class="o">${odd(s.price || s.fair)}</div>
-    <label class="slipodd">iddaa oranı<input type="number" step="0.01" min="1.01" inputmode="decimal" data-slipodd="${i}" value="${S.my[s.mid + '|' + s.code] ?? ''}" placeholder="yazın"></label>
-    <button data-rm="${i}">Çıkar</button></div>`).join('')
-    + `<div class="totals"><span>Toplam oran</span><b>${odds.toFixed(2)}</b><span>Tutma olasılığı</span><b>${pct(prob, 2)}</b>
-      <span>Beklenen getiri</span><b style="color:${ev > 0 ? 'var(--lime)' : 'var(--red)'}">${ev > 0 ? '+' : ''}${pct(ev, 1)}</b>
-      <label style="grid-column:1/-1">Tutar<input type="number" id="stake" min="0" value="${stake}"></label>
-      <span>Olası kazanç</span><b>${(stake * odds).toFixed(2)}</b></div>
-      ${noPrice ? '<p class="hint">Oranı girilmemiş seçimlerde adil oran kullanıldı. iddaa oranını yazarsanız hesap o orana göre yapılır.</p>' : ''}
-      <div class="row gap"><button class="btn small" id="slipCopy">Kuponu kopyala</button><button class="btn small ghost" id="slipClear">Temizle</button></div>`;
+const CP_ST = {taslak: 'Taslak', oynandi: 'Oynandı · sonuç bekleniyor', kazandi: 'Kazandı', kaybetti: 'Kaybetti', iptal: 'İptal'};
+const IT_ST = {bekliyor: 'Bekliyor', 'kazandı': 'Tuttu', kaybetti: 'Tutmadı', iade: 'İade', 'sonuçsuz': 'Sonuçsuz'};
+function cpCalc(cp) {
+  const its = cp.items;
+  const odds = its.reduce((a, i) => a * (i.price || i.fair || 1), 1), prob = its.reduce((a, i) => a * (i.prob || 0), 1);
+  const mbs = Math.max(0, ...its.map(i => i.mbs || 0));
+  return {odds, prob, ev: odds * prob - 1, missing: its.filter(i => !i.price).length, mbs, mbsBad: mbs > its.length};
 }
-
+function renderSlip() {
+  const drafts = S.coupons.filter(c => c.status === 'taslak'), played = S.coupons.filter(c => c.status !== 'taslak');
+  const cur = drafts.find(c => c.id === S.cid), n = cur ? cur.items.length : 0;
+  $('#slipCount').textContent = n; $('#slipCount2').textContent = n;
+  const tabs = `<div class="cptabs">${drafts.map(c => `<button data-cid="${c.id}" class="${c.id === S.cid ? 'on' : ''}">${esc(c.name)} <span>${c.items.length}</span></button>`).join('')}
+    <button class="cpnew" id="cpNew" title="Yeni kupon">+ Yeni kupon</button></div>`;
+  let body;
+  if (!cur) body = '<p class="muted pad">Taslak kupon yok. "+ Yeni kupon" ile başlayın ya da bir seçime "Ekle" deyin.</p>';
+  else {
+    const k = cpCalc(cur), stake = cur.stake ?? store.get('stake', 100);
+    body = `<div class="cphead"><input class="cpname" data-cpname="${cur.id}" value="${esc(cur.name)}" aria-label="Kupon adı">
+        <button class="btn small soft" data-cpdel="${cur.id}">Sil</button></div>
+      ${cur.items.length ? cur.items.map(i => `<div class="sitem">
+        <div><b>${esc(i.label)}</b><div class="m">${esc(i.home)} – ${esc(i.away)} · ${esc(fmtTime(i.kickoff).reverse().join(' '))}</div>
+          <div class="m">Olasılık ${pct(i.prob, 1)} · adil oran ${odd(i.fair)}</div></div>
+        <div class="o">${odd(i.price || i.fair)}${i.price ? '' : '<small>adil</small>'}</div>
+        <div class="itf">
+          <label>iddaa oranı<input type="number" step="0.01" min="1.01" inputmode="decimal" data-itprice="${i.id}" value="${i.price ?? ''}" placeholder="yazın"></label>
+          <label>Maç kodu<input inputmode="numeric" data-itcode="${i.id}" value="${esc(i.mac_kodu ?? '')}" placeholder="bültenden"></label>
+          <label>MBS<select data-itmbs="${i.id}"><option value="">–</option>${[1, 2, 3, 4, 5].map(v => `<option ${i.mbs === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        </div>
+        <button data-itdel="${i.id}">Çıkar</button></div>`).join('') : '<p class="muted">Kupon boş. Maç ayrıntılarından ya da tahmin listelerinden "Ekle" ile seçim ekleyin.</p>'}
+      ${cur.items.length ? `<div class="totals"><span>Toplam oran</span><b>${k.odds.toFixed(2)}</b><span>Tutma olasılığı</span><b>${pct(k.prob, 2)}</b>
+        <span>Beklenen getiri</span><b class="${k.ev > 0 ? 'pos' : 'neg2'}">${k.ev > 0 ? '+' : ''}${pct(k.ev, 1)}</b>
+        <label style="grid-column:1/-1">Tutar (TL)<input type="number" min="0" step="1" data-cpstake="${cur.id}" value="${stake}"></label>
+        <span>Olası kazanç</span><b>${(stake * k.odds).toFixed(2)} TL</b>
+        <label style="grid-column:1/-1">iddaa kupon no / kısa kod (isteğe bağlı)<input data-cpno="${cur.id}" value="${esc(cur.iddaa_no ?? '')}" placeholder="iddaa'daki kupon numarası"></label></div>
+        ${k.missing ? `<p class="hint">${k.missing} seçimde iddaa oranı girilmedi, adil oran kullanıldı. Gerçek kazancın doğru hesaplanması için iddaa'daki oranları yazın.</p>` : ''}
+        ${k.mbsBad ? `<p class="warn">Bu kuponda MBS ${k.mbs} olan maç var: iddaa en az ${k.mbs} maçlık kupon ister (şu an ${cur.items.length}).</p>` : ''}
+        ${cur.items.length > 3 ? `<p class="hint">Uyarı: ${cur.items.length} maçlık kuponun tutma olasılığı %${(k.prob * 100).toFixed(1)}. Maç sayısı arttıkça kaybetme ihtimali hızla büyür.</p>` : ''}
+        <div class="row gap wrap"><button class="btn small" data-cpplay="${cur.id}">Oynadım olarak kaydet</button>
+          <button class="btn small soft" data-cpcopy="${cur.id}">Kopyala</button></div>` : ''}`;
+  }
+  const sm = S.csum;
+  const hist = played.length ? `<div class="cphist"><div class="row gap wrap" style="justify-content:space-between"><h3>Oynanan kuponlar</h3>
+      <button class="btn small soft" id="cpSettle">Sonuçları kontrol et</button></div>
+      ${sm ? `<div class="cpsum"><span>Yatırılan <b>${sm.staked.toFixed(2)}</b></span><span>Dönen <b>${sm.returned.toFixed(2)}</b></span>
+        <span>Kâr <b class="${sm.profit >= 0 ? 'pos' : 'neg2'}">${sm.profit >= 0 ? '+' : ''}${sm.profit.toFixed(2)}</b></span>
+        <span>${sm.won} kazandı · ${sm.lost} kaybetti${sm.open ? ` · ${sm.open} bekliyor (${sm.pending_stake.toFixed(0)} TL)` : ''}</span></div>` : ''}
+      ${played.map(c => { const k = cpCalc(c), open = S.openCp.has(c.id), odds = c.odds || k.odds; return `<div class="cprow">
+        <button class="cpline" data-cpopen="${c.id}"><span><b>${esc(c.name)}</b><small>${c.items.length} maç · ${c.played ? new Date(c.played * 1000).toLocaleDateString('tr-TR', {day: 'numeric', month: 'short'}) : ''}${c.iddaa_no ? ' · ' + esc(c.iddaa_no) : ''}</small></span>
+          <span class="r"><span class="st s-${c.status === 'kazandi' ? 'kazandı' : c.status === 'kaybetti' ? 'kaybetti' : c.status === 'oynandi' ? 'bekliyor' : ''}">${esc(CP_ST[c.status])}</span>
+          <small>${(c.stake || 0).toFixed(0)} TL × ${odds.toFixed(2)}${c.status === 'kazandi' ? ` = <b class="pos">${c.payout.toFixed(2)}</b>` : ''}</small></span></button>
+        ${open ? `<div class="cpitems">${c.items.map(i => `<div><span>${i.mac_kodu ? `<code>${esc(i.mac_kodu)}</code> ` : ''}${esc(i.home)} – ${esc(i.away)}: <b>${esc(i.label)}</b> @ ${odd(i.price || i.fair)}</span>
+          <span class="st s-${esc(i.status)}">${esc(IT_ST[i.status] || i.status)}${i.score ? ' ' + esc(i.score) : ''}</span></div>`).join('')}
+          <div class="row gap"><button class="btn small soft" data-cpdel="${c.id}">Sil</button>${c.status === 'oynandi' ? `<button class="btn small soft" data-cpcancel="${c.id}">İptal et</button>` : ''}</div></div>` : ''}
+      </div>`; }).join('')}</div>` : '';
+  $('#slipBody').innerHTML = tabs + body + hist;
+}
+function cpText(cp) {
+  const k = cpCalc(cp);
+  return `${cp.name}\n` + cp.items.map(i => `${i.mac_kodu ? '[' + i.mac_kodu + '] ' : ''}${i.home} – ${i.away}: ${i.label} @ ${odd(i.price || i.fair)}`).join('\n')
+    + `\nToplam oran: ${k.odds.toFixed(2)}${cp.stake ? ` · Tutar: ${cp.stake} TL` : ''}`;
+}
 
 // ------------------------------------------------------------ sakatlık / kadro
 async function loadExtra(key, id) {
@@ -799,7 +866,27 @@ document.addEventListener('click', async e => {
   else if (d.mode) setMode(d.mode);
   else if (d.unload) unloadLeague(d.unload);
   else if (d.add) { const [id, code] = d.add.split('|'); addSlip(id, code); }
-  else if (d.rm) { S.slip.splice(+d.rm, 1); store.set('slip', S.slip); renderSlip(); }
+  else if (d.cid) { S.cid = +d.cid; store.set('cid', S.cid); renderSlip(); }
+  else if (t.id === 'cpNew') newCoupon();
+  else if (d.itdel) cpCall(`/api/coupon-items/${d.itdel}`, 'DELETE');
+  else if (d.cpdel) { if (S.confirmDel !== d.cpdel) { S.confirmDel = d.cpdel; toast('Kuponu silmek için tekrar basın.'); return; } S.confirmDel = null; cpCall(`/api/coupons/${d.cpdel}`, 'DELETE'); }
+  else if (d.cpcancel) cpCall(`/api/coupons/${d.cpcancel}`, 'PATCH', {status: 'iptal'});
+  else if (d.cpopen) { const id = +d.cpopen; S.openCp.has(id) ? S.openCp.delete(id) : S.openCp.add(id); renderSlip(); }
+  else if (d.cpplay) {
+    const id = +d.cpplay, cp = S.coupons.find(c => c.id === id), stake = +($(`[data-cpstake="${id}"]`)?.value || 0);
+    const js = await cpCall(`/api/coupons/${id}`, 'PATCH', {status: 'oynandi', stake, odds: +cpCalc(cp).odds.toFixed(2)});
+    if (js) toast('Kupon oynandı olarak kaydedildi. Maçlar bitince "Sonuçları kontrol et" ile sonuç işlenir.');
+  }
+  else if (d.cpcopy) {
+    const cp = S.coupons.find(c => c.id === +d.cpcopy);
+    try { await navigator.clipboard.writeText(cpText(cp)); toast('Kupon panoya kopyalandı'); } catch { toast('Kopyalanamadı'); }
+  }
+  else if (t.id === 'cpSettle') {
+    if (S.mode !== 'demo' && !S.confirmSettle) { S.confirmSettle = true; toast('Sonuçlar için skorlar çekilir: lig başına yaklaşık 2 kredi (6 saat önbellekte kalır). Onaylamak için tekrar basın.'); return; }
+    S.confirmSettle = false;
+    try { const r = await api('/api/settle?live=true', {method: 'POST'}); if (r.errors?.length) toast(r.errors[0]); else toast('Sonuçlar güncellendi'); if (r.quota) renderChips(r.quota); } catch (e) { toast(e.message); }
+    loadCoupons(); S.hist = null;
+  }
   else if (d.tab) switchTab(d.tab);
   else if (d.extra) loadExtra(...d.extra.split('|'));
   else if (d.untrack) { await api('/api/track?pid=' + encodeURIComponent(d.untrack), {method: 'DELETE'}); loadHistory(false); }
@@ -817,12 +904,6 @@ document.addEventListener('click', async e => {
   else if (d.open) { S.sel = d.open; S.pmode = 'match'; renderMatches(); renderPanel(); openPanel(); }
   else if (d.pmode) { S.pmode = d.pmode; renderPanel(); }
   else if (t.id === 'addTop') { (S.lastTop || []).slice(0, 5).forEach(r => addSlip(r.m.id, r.p.code)); S.pmode = 'slip'; renderPanel(); openPanel(); }
-  else if (t.id === 'slipCopy') {
-    const txt = S.slip.map(s => `${s.match}: ${s.label} @ ${odd(s.price || s.fair)}`).join('\n')
-      + `\nToplam oran: ${S.slip.reduce((a, s) => a * (s.price || s.fair), 1).toFixed(2)}`;
-    try { await navigator.clipboard.writeText(txt); toast('Kupon panoya kopyalandı'); } catch { toast('Kopyalanamadı'); }
-  }
-  else if (t.id === 'slipClear') { S.slip = []; store.set('slip', S.slip); renderSlip(); }
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.dataset?.open) e.target.click();
@@ -831,16 +912,22 @@ document.addEventListener('input', e => {
   if (e.target.dataset?.crits) { S.crit[e.target.dataset.crits] = e.target.value / 100; e.target.nextElementSibling.textContent = '%' + e.target.value; return; }
   if (e.target.dataset?.critw != null) { S.w = e.target.value / 100; e.target.nextElementSibling.textContent = '%' + e.target.value;
     const h = e.target.closest('label').querySelector('.hint'); if (h) h.textContent = `Kalan %${100 - +e.target.value} istatistik modeline gider.`; return; }
-  if (e.target.id === 'stake') { store.set('stake', +e.target.value || 0); const keep = e.target.selectionStart; renderSlip(); const s = $('#stake'); s.focus(); try { s.setSelectionRange(keep, keep); } catch {} }
+
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'tableSel') { S.tableKey = e.target.value; renderTable(); }
   else if (e.target.dataset?.my) { setMy(e.target.dataset.my, e.target.value); renderMatches(); renderValue(); renderPanel(); toast(e.target.value ? 'iddaa oranı kaydedildi, değer yeniden hesaplandı' : 'iddaa oranı silindi'); }
-  else if (e.target.dataset?.slipodd != null) {
-    const s = S.slip[+e.target.dataset.slipodd]; setMy(s.mid + '|' + s.code, e.target.value);
-    s.price = S.my[s.mid + '|' + s.code] || null; s.bookmaker = s.price ? 'iddaa (sizin)' : null;
-    store.set('slip', S.slip); renderSlip(); renderMatches();
+  else if (e.target.dataset?.itprice) {
+    const v = parseFloat(String(e.target.value).replace(',', '.')), id = +e.target.dataset.itprice;
+    const it = S.coupons.flatMap(c => c.items).find(i => i.id === id);
+    if (it) { setMy(it.event_id + '|' + it.code, e.target.value); renderMatches(); }
+    cpCall(`/api/coupon-items/${id}`, 'PATCH', {price: v > 1 ? v : null});
   }
+  else if (e.target.dataset?.itcode) cpCall(`/api/coupon-items/${e.target.dataset.itcode}`, 'PATCH', {mac_kodu: e.target.value.trim() || null});
+  else if (e.target.dataset?.itmbs) cpCall(`/api/coupon-items/${e.target.dataset.itmbs}`, 'PATCH', {mbs: e.target.value ? +e.target.value : null});
+  else if (e.target.dataset?.cpname) cpCall(`/api/coupons/${e.target.dataset.cpname}`, 'PATCH', {name: e.target.value.trim() || 'Kupon'});
+  else if (e.target.dataset?.cpstake) { store.set('stake', +e.target.value || 0); cpCall(`/api/coupons/${e.target.dataset.cpstake}`, 'PATCH', {stake: +e.target.value || 0}); }
+  else if (e.target.dataset?.cpno) cpCall(`/api/coupons/${e.target.dataset.cpno}`, 'PATCH', {iddaa_no: e.target.value.trim()});
   else if (e.target.dataset?.crit) { S.crit[e.target.dataset.crit] = e.target.checked; renderCrit(); }
   else if (e.target.id === 'srcSel') { S.src = e.target.value; store.set('src', S.src); renderAll(); if (S.daily) runDaily(false); }
 });
@@ -918,6 +1005,6 @@ $('#histDays').addEventListener('change', () => loadHistory(false));
 curveObs.observe($('#histOut')); btObs.observe($('#btOut'));
 renderNotifyState(); setupAuto();
 switchTab(store.get('tab', 'matches'));
-renderSlip();
+loadCoupons();
 loadStatus().then(() => { refreshQuota(false); setInterval(() => refreshQuota(false), 10 * 60000); }).then(() => loadLeagues()).then(() => { if (store.get('tab') === 'daily') runDaily(false); });
 }
