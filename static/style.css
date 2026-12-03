@@ -65,7 +65,7 @@ label.inline{display:flex;align-items:center;gap:8px;color:var(--ink);font-size:
 .top{position:sticky;top:0;z-index:30;height:var(--top);display:flex;align-items:center;gap:18px;padding:0 18px;
   background:var(--card);border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:9px;white-space:nowrap;color:var(--pri)}
-.brand .logo{width:30px;height:30px}
+.brand .logo{width:32px;height:32px;border-radius:9px;display:block}
 .brand b{color:var(--ink);font-size:17px;font-weight:800;letter-spacing:-.2px}
 .tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;flex:1}
 .tabs::-webkit-scrollbar{display:none}
