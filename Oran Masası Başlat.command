@@ -55,15 +55,21 @@ guncelle() {
   rm -rf "$tmp"
 }
 
-# Zaten çalışıyorsa: güncelleme varsa yeniden başlatmak için kullanıcıya söyle
-if curl -s -o /dev/null "$URL/api/status"; then
-  echo "Uygulama zaten çalışıyor, Chrome'da açılıyor."
-  echo "Güncellemeyi almak için önce açık olan Oran Masası Terminal penceresini kapatıp bu dosyaya tekrar çift tıklayın."
-  tarayici_ac
-  exit 0
-fi
-
 guncelle
+
+# Zaten çalışan bir Oran Masası varsa: bu klasörün en son sürümü değilse kapatıp yenisini başlat
+DURUM=$(curl -s --max-time 3 "$URL/api/status" 2>/dev/null)
+if [ -n "$DURUM" ]; then
+  SURUM=$(cat .surum 2>/dev/null || echo yerel)
+  if echo "$DURUM" | grep -qF "\"root\":\"$PWD\"" && echo "$DURUM" | grep -qF "\"version\":\"$SURUM\""; then
+    echo "Uygulama zaten çalışıyor, Chrome'da açılıyor."
+    tarayici_ac
+    exit 0
+  fi
+  echo "Eski bir Oran Masası çalışıyor; kapatılıp yeni sürüm başlatılıyor…"
+  lsof -ti tcp:8000 -sTCP:LISTEN 2>/dev/null | xargs kill 2>/dev/null
+  for i in $(seq 1 20); do curl -s -o /dev/null "$URL/api/status" || break; sleep 0.3; done
+fi
 
 # ---------------------------------------------------------------- Python
 PY=""

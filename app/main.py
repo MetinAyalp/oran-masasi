@@ -34,7 +34,10 @@ def _iso(d: datetime) -> str:
 @app.get("/api/status")
 def status():
     s = settings()
+    root = Path(__file__).resolve().parent.parent
+    ver = (root / ".surum").read_text().strip() if (root / ".surum").exists() else "yerel"
     return {
+        "root": str(root), "version": ver,
         "demo": services.demo_mode(),
         "odds_key": _mask(s["odds_key"]), "football_key": _mask(s["football_key"]),
         "regions": s["regions"], "odds_ttl": s["odds_ttl"], "stats_ttl": s["stats_ttl"],
@@ -336,6 +339,15 @@ def extra(key: str, event_id: str, home: str, away: str, kickoff: str):
         raise HTTPException(404, "Maç API-Football fikstüründe bulunamadı.")
     near = d - _now() < timedelta(hours=2)
     return {"fixture": t["fx"]["fixture"]["id"], **services.af_fixture_extra(t["fx"]["fixture"]["id"], near)}
+
+
+@app.middleware("http")
+async def no_cache(request, call_next):
+    """Tarayıcı eski arayüz dosyalarını saklamasın: her güncelleme hemen görünsün."""
+    resp = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return resp
 
 
 @app.get("/")
