@@ -326,7 +326,9 @@ def explain(home, away, mkt, st_h, st_a, prof, inj_h, inj_a, lh, la, source, not
 
 
 def analyse(event: dict, standings: dict[str, dict] | None, prof: dict | None,
-            match_team=None, weight_market: float = 0.6, injuries=None, crit=None, ht: bool = True) -> dict:
+            match_team=None, weight_market: float = 0.6, injuries=None, crit=None, ht: bool = True,
+            dc: tuple | None = None) -> dict:
+    """dc=(lh, la, rho): Dixon-Coles gol beklentileri verilirse sezon ortalamaları yerine onlar kullanılır."""
     crit = crit or DEFAULT_CRIT
     home, away = event["home_team"], event["away_team"]
     mkt = market_summary(event)
@@ -341,7 +343,11 @@ def analyse(event: dict, standings: dict[str, dict] | None, prof: dict | None,
     notes = []
     source = "istatistik"
     has_stats = bool(st_h and st_a and st_h["home"]["played"] and st_a["away"]["played"])
-    if has_stats and crit["goals"]:
+    rho = 0.0
+    if dc and crit["goals"]:
+        lh, la, rho = dc
+        source = "dixon-coles"
+    elif has_stats and crit["goals"]:
         lh, la = team_lambdas(st_h, st_a, prof)
     elif "h2h" in mkt:
         lh, la = implied_lambdas(mkt["h2h"]["fair"], mkt.get("totals", {}).get("fair", [None])[0], line)
@@ -353,10 +359,14 @@ def analyse(event: dict, standings: dict[str, dict] | None, prof: dict | None,
     if has_stats or crit["injuries"]:
         mh, ma, notes = adjustments(st_h if has_stats else None, st_a if has_stats else None, inj_h, inj_a, crit)
         lh, la = max(0.15, lh * mh), max(0.15, la * ma)
-    pm = matrix_markets(score_matrix(lh, la), line)
+    if rho:
+        from .dc import score_matrix_dc
+        pm = matrix_markets(score_matrix_dc(lh, la, rho), line)
+    else:
+        pm = matrix_markets(score_matrix(lh, la), line)
     if ht:  # geriye dönük testte hız için atlanabilir
         pm.update(halftime_markets(lh, la))
-    w = weight_market if (source == "istatistik" or notes) else 1.0
+    w = weight_market if (source in ("istatistik", "dixon-coles") or notes) else 1.0
     if "h2h" not in mkt:
         w = 0.0
 

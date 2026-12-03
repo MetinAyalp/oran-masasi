@@ -70,7 +70,7 @@ function ago(t) {
 function compute(m, w) {
   if (m.error) return null;
   const mk = m.market, pm = m.poisson;
-  const we = !S.crit.market ? 0 : (pm.source === 'istatistik' || m.adjusted) ? w : 1;
+  const we = !S.crit.market ? 0 : (pm.source !== 'oran' || m.adjusted) ? w : 1;
   const bl = (a, b) => a == null ? b : b == null ? a : we * a + (1 - we) * b;
   const mh = mk.h2h?.fair, h2h = [0, 1, 2].map(i => bl(mh?.[i], pm.h2h[i]));
   const mo = mk.totals?.fair?.[0], over = bl(mo, pm.over);
@@ -278,7 +278,7 @@ function detail(L, m, c) {
     <div class="psec">
       <h3>Olasılıklar ve değer</h3>
       <div class="scroll"><table class="ptab"><thead><tr><th>Seçim</th><th>Olasılık</th><th>Adil</th><th>Yabancı</th><th>iddaa</th><th>Değer</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-      <p class="hint">${pm.source === 'istatistik' ? `Birleşik olasılık = %${Math.round(c.we * 100)} piyasa + %${Math.round((1 - c.we) * 100)} Poisson modeli (ev/deplasman gol ortalamaları).` : 'Bu maç için takım istatistiği yok; model, oranlarla örtüşen gol beklentisinden türetildi.'} Değer = oran × olasılık − 1. iddaa oranını yazarsanız değer o orana göre hesaplanır.${S.src === 'iddaa' ? ' iddaa modundasınız: yabancı oranlar değer hesabında kullanılmıyor.' : ''}</p>
+      <p class="hint">${pm.source !== 'oran' ? `Birleşik olasılık = %${Math.round(c.we * 100)} piyasa + %${Math.round((1 - c.we) * 100)} Poisson modeli (ev/deplasman gol ortalamaları).` : 'Bu maç için takım istatistiği yok; model, oranlarla örtüşen gol beklentisinden türetildi.'} Değer = oran × olasılık − 1. iddaa oranını yazarsanız değer o orana göre hesaplanır.${S.src === 'iddaa' ? ' iddaa modundasınız: yabancı oranlar değer hesabında kullanılmıyor.' : ''}</p>
     </div><div class="psec">
       <h3>Bahis siteleri (${mk.count})</h3>
       <div class="scroll"><table><thead><tr><th>Site</th><th>1</th><th>X</th><th>2</th><th>Marj</th><th>${esc(m.line)} Ü / A</th></tr></thead><tbody>${books || '<tr><td colspan="6" class="muted">Oran yok</td></tr>'}</tbody></table></div>
@@ -779,6 +779,8 @@ async function initBacktest() {
   const focusDiv = S.focus && o.odds_to_div[S.focus];
   $('#btSrc').innerHTML = Object.entries(o.sources).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('');
   $('#btSrc').value = saved.source || (o.has_football ? 'af' : 'fd');
+  $('#btModel').innerHTML = Object.entries(o.models).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('');
+  $('#btModel').value = saved.model || 'dc';
   btSrcUI();
   $('#btDiv').innerHTML = o.leagues.map(l => `<option value="${esc(l.div)}">${esc(l.country)} · ${esc(l.name)}</option>`).join('');
   $('#btDiv').value = focusDiv || saved.div || 'T1';
@@ -815,10 +817,10 @@ async function uploadCsv(files) {
 }
 function renderBtCrit() { const el = $('#btCrit'); if (el) el.innerHTML = $('#critSum').innerHTML.replace(/<span class="ctag">Sakatlık<\/span>/, ''); }
 async function runBacktest() {
-  const div = $('#btDiv').value, stake = $('#btStake').value, seasons = $$('#btSeasons input:checked').map(i => i.value), source = $('#btSrc').value;
+  const div = $('#btDiv').value, stake = $('#btStake').value, seasons = $$('#btSeasons input:checked').map(i => i.value), source = $('#btSrc').value, model = $('#btModel').value;
   if (!seasons.length) { toast('En az bir sezon seçin.'); return; }
-  store.set('bt', {div, stake, seasons, source});
-  const c = S.crit, q = new URLSearchParams({div, stake, source, seasons: seasons.join(','), weight: effW(), goals: c.goals, table: c.table, form: c.form, fs: c.fs, ts: c.ts});
+  store.set('bt', {div, stake, seasons, source, model});
+  const c = S.crit, q = new URLSearchParams({div, stake, source, model, seasons: seasons.join(','), weight: effW(), goals: c.goals, table: c.table, form: c.form, fs: c.fs, ts: c.ts});
   $('#btOut').innerHTML = `<div class="card pad"><span class="spin"></span>Veri indiriliyor ve ${seasons.length} sezon tahmin ediliyor… İlk seferde birkaç saniye sürebilir.</div>`;
   $('#btRun').disabled = true;
   try { S.bt = await api('/api/backtest?' + q); renderBacktest(); }
@@ -833,10 +835,22 @@ function btVerdict(r) {
   if (pos.length) return `${pos.map(s => `${s.name} (${s.n} seçim, ROI +${pct(s.roi, 1)})`).join(', ')} bu ayarlarla kâr ederdi. Az seçimli sonuçlar şansa bağlı olabilir; birkaç sezonda tutarlı olup olmadığına bakın.`;
   return `Bu ayarlarla hiçbir strateji kâr etmezdi. En az zarar eden: ${st.sort((a, b) => b.roi - a.roi)[0].name} (ROI ${pct(st[0].roi, 1)}). Karşılaştırma için hep favoriye oynamak ROI ${pct(fav.roi, 1)} verirdi. Bahis şirketlerinin kâr payını yenmek zordur; kriterleri ve piyasa payını değiştirip tekrar deneyin.`;
 }
+function compareHtml(r) {
+  const b = r.compare?.basit, d = r.compare?.dc; if (!b?.n || !d?.n) return '';
+  const better = d.logloss < b.logloss;
+  const row = (lab, x, y, f, lowGood) => { const xb = lowGood ? x < y : x > y; return `<tr><td>${lab}</td><td class="${xb ? 'pos' : ''}">${f(x)}</td><td class="${!xb && x !== y ? 'pos' : ''}">${f(y)}</td></tr>`; };
+  return `<div class="card pad"><h3>Model karşılaştırması (aynı ${d.n} maç, piyasa karışımı olmadan)</h3>
+    <div class="scroll"><table><thead><tr><th></th><th>Dixon-Coles</th><th>Basit model</th></tr></thead><tbody>
+      ${row('Maç sonucu doğru', d.acc, b.acc, v => pct(v, 1), false)}
+      ${row('2.5 alt/üst doğru', d.ou_acc, b.ou_acc, v => pct(v, 1), false)}
+      ${row('Log kaybı (düşük iyi)', d.logloss, b.logloss, v => v.toFixed(3), true)}
+    </tbody></table></div>
+    <p class="hint">${better ? 'Dixon-Coles bu ligde daha iyi tahmin ediyor.' : 'Bu ligde basit model daha iyi çıktı; daha fazla sezonla tekrar deneyin.'}${r.warmup_season ? ` Dixon-Coles, ${esc(r.warmup_season.slice(0, 2) + '/' + r.warmup_season.slice(2))} sezonunu ısınma için kullandı (o sezon tahmin edilmedi).` : ''}</p></div>`;
+}
 function modelHtml(r) {
   const m = r.model; if (!m || !m.n) return '';
   const bands = m.bands.filter(b => b.n).map(b => `<tr><td>%${esc(b.band)}</td><td>${b.n}</td><td><b>${pct(b.hit, 1)}</b></td></tr>`).join('');
-  return `<div class="card pad"><h3>Modelin isabeti</h3>
+  return `<div class="card pad"><h3>Modelin isabeti · ${esc(r.model_name || '')}</h3>
     <div class="kpis small4">
       <div><span>Maç sonucu doğru</span><b>${pct(m.acc, 1)}</b><small>${m.n} maçta en olası sonuç</small></div>
       <div><span>2.5 alt/üst doğru</span><b>${pct(m.ou_acc, 1)}</b><small>%50 üstü olan taraf</small></div>
@@ -852,10 +866,11 @@ function renderBacktest() {
   const r = S.bt, w = r.weights, cur = Math.round(r.weight * 100);
   if (r.source === 'af') {
     $('#btOut').innerHTML = `<div class="card pad bthead"><div><b>${esc(r.country)} · ${esc(r.league)}</b> · ${r.seasons.map(x => esc(x.season.slice(0, 2) + '/' + x.season.slice(2))).join(', ')} · ${r.matches} maç, ${r.predicted} tahmin</div>
-      <span class="muted">Kaynak: ${esc(r.source_name)} · her takımın ilk 4 maçı ısınma için atlandı</span>
+      <span class="muted">Kaynak: ${esc(r.source_name)} · ${r.model_key === 'dc' ? (r.warmup_season ? 'önceki sezon ısınma için kullanıldı' : 'önceki sezon bulunamadı; ilk haftalar tahmin edilmedi') : 'her takımın ilk 4 maçı ısınma için atlandı'}</span>
       ${r.messages.length ? `<p class="warn">${esc(r.messages.join(' · '))}</p>` : ''}
       <p class="verdict">Bu kaynakta geçmiş oranlar olmadığı için kâr/zarar hesaplanamaz; burada istatistik modelinin ne kadar doğru tahmin ettiği ölçülür. Kâr testi için oranlı CSV dosyası gerekir.</p></div>
       ${modelHtml(r)}
+      ${compareHtml(r)}
       <div class="two">
         <div class="card pad"><h3>Kalibrasyon: maç sonucu</h3><div class="fig calfig" id="btCal1"><svg></svg></div><p class="hint">Noktalar köşegene ne kadar yakınsa olasılıklar o kadar doğru.</p></div>
         <div class="card pad"><h3>Kalibrasyon: 2.5 üst</h3><div class="fig calfig" id="btCal2"><svg></svg></div></div>
@@ -868,13 +883,14 @@ function renderBacktest() {
   $('#btOut').innerHTML = `
     <div class="card pad bthead"><div><b>${esc(r.country)} · ${esc(r.league)}</b> · ${r.seasons.map(x => esc(x.season.slice(0, 2) + '/' + x.season.slice(2))).join(', ')} · ${r.matches} maç, ${r.predicted} tahmin
 </div>
-      <span class="muted">Her takımın ilk 4 maçı ısınma için atlandı · yatırım oranı: ${esc(r.stake)} · piyasa payı %${cur}</span>
+      <span class="muted">${esc(r.model_name || '')} · ${r.model_key === 'dc' ? (r.warmup_season ? 'önceki sezon ısınma için kullanıldı' : 'ilk haftalar ısınma için atlandı') : 'her takımın ilk 4 maçı ısınma için atlandı'} · yatırım oranı: ${esc(r.stake)} · piyasa payı %${cur}</span>
       ${r.messages.length ? `<p class="warn">${esc(r.messages.join(' · '))}</p>` : ''}
       <p class="verdict">${esc(btVerdict(r))}</p></div>
     <div class="card tablecard scroll"><h3>Stratejiler</h3><table class="btt"><thead><tr><th>Strateji</th><th>Seçim</th><th>İsabet</th><th>Model beklentisi</th><th>Ort. oran</th><th>Kâr (birim)</th><th>ROI</th></tr></thead><tbody>${rows}</tbody></table>
       <p class="hint">İsabet model beklentisinden düşükse model fazla iddialı demektir. ROI, yatırılan her 1 birim için ortalama kâr ya da zarardır.</p></div>
     <div class="card pad"><h3>Kâr eğrisi</h3><div class="fig btfig" id="btCurve"><svg></svg></div></div>
     ${modelHtml(r)}
+    ${compareHtml(r)}
     <div class="two">
       <div class="card pad"><h3>Kalibrasyon: maç sonucu</h3><div class="fig calfig" id="btCal1"><svg></svg></div><p class="hint">Noktalar köşegene ne kadar yakınsa olasılıklar o kadar doğru. Örneğin %60 dediğimiz sonuçlar gerçekten %60 civarında gerçekleşmeli.</p></div>
       <div class="card pad"><h3>Kalibrasyon: 2.5 üst</h3><div class="fig calfig" id="btCal2"><svg></svg></div></div>

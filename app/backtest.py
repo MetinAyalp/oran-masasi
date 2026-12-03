@@ -296,20 +296,71 @@ def _new_stat():
     return {"n": 0, "won": 0, "push": 0, "profit": 0.0, "exp": 0.0, "odds": 0.0, "curve": []}
 
 
+def _new_mm():
+    return {"n": 0, "ll": 0.0, "hit": 0, "home": 0, "draw": 0, "ou_hit": 0,
+            "bands": {b: [0, 0] for b in ("40-50", "50-60", "60-70", "70+")}}
+
+
+def _mm_add(mm, res, m, outcome, pure=False):
+    """pure=True: piyasa karışımı olmadan yalnızca gol modelinin olasılıkları (model karşılaştırması için)."""
+    fin = res["poisson"]["h2h"] if pure else res["final"]["h2h"]
+    top = max(range(3), key=lambda i: fin[i])
+    mm["n"] += 1
+    mm["ll"] -= math.log(max(fin[outcome], 1e-6))
+    mm["hit"] += int(top == outcome)
+    mm["home"] += int(outcome == 0)
+    mm["draw"] += int(outcome == 1)
+    over = res["poisson"]["over"] if pure else res["final"]["totals"][0]
+    mm["ou_hit"] += int((over >= 0.5) == (m["h"] + m["a"] > 2.5))
+    pmax = fin[top]
+    band = "70+" if pmax >= .7 else "60-70" if pmax >= .6 else "50-60" if pmax >= .5 else "40-50" if pmax >= .4 else None
+    if band:
+        mm["bands"][band][0] += 1
+        mm["bands"][band][1] += int(top == outcome)
+
+
+def _mm_out(mm):
+    n = mm["n"]
+    return {"n": n, "logloss": round(mm["ll"] / n, 4) if n else None,
+            "acc": mm["hit"] / n if n else None, "ou_acc": mm["ou_hit"] / n if n else None,
+            "home_rate": mm["home"] / n if n else None, "draw_rate": mm["draw"] / n if n else None,
+            "uniform_logloss": round(math.log(3), 4),
+            "bands": [{"band": k, "n": v[0], "hit": v[1] / v[0] if v[0] else None} for k, v in mm["bands"].items()]}
+
+
+MODELS = {"dc": "Dixon-Coles (önerilen)", "basit": "Basit (sezon ortalamaları)"}
+
+
+def _load(div, season, source):
+    return fetch_af(div, season) if source == "af" else parse_csv(fetch_csv(div, season))
+
+
 def run(div: str, seasons: list[str], weight: float = 0.6, crit: dict | None = None, stake: str = "avg",
-        warmup: int = 4, source: str = "fd") -> dict:
+        warmup: int = 4, source: str = "fd", model: str = "dc") -> dict:
+    from . import dc as dcm
     crit = crit or make_crit()
     if source == "af":
         crit = {**crit, "goals": True}  # oransız veride gol beklentisi ancak istatistikten gelir
-    mm = {"n": 0, "ll": 0.0, "hit": 0, "home": 0, "draw": 0, "ou_hit": 0,
-          "bands": {b: [0, 0] for b in ("40-50", "50-60", "60-70", "70+")}}
+    mm, cmp_b, cmp_d = _new_mm(), _new_mm(), _new_mm()
     stats = {k: _new_stat() for k, *_ in STRATS}
     calib = {"1X2": [[0, 0.0, 0] for _ in range(10)], "Ü2.5": [[0, 0.0, 0] for _ in range(10)]}
     rows_ll = []  # (piyasa olasılıkları, model olasılıkları, sonuç indeksi)
     per_season, skipped, total, messages = [], 0, 0, []
-    for season in sorted(seasons):
+    seasons = sorted(seasons)
+    history: list[dict] = []
+    # Dixon-Coles için seçilen ilk sezondan önceki sezon ısınma verisi olarak (tahmin edilmeden) yüklenir
+    first = seasons[0]
+    prev = f"{(int(first[:2]) - 1) % 100:02d}{first[:2]}"
+    warm = None
+    try:
+        history = list(_load(div, prev, source))
+        warm = prev
+    except ServiceError:
+        pass
+    fit_cache: dict = {}
+    for season in seasons:
         try:
-            matches = fetch_af(div, season) if source == "af" else parse_csv(fetch_csv(div, season))
+            matches = _load(div, season, source)
         except ServiceError as e:
             messages.append(str(e))
             continue
@@ -317,35 +368,41 @@ def run(div: str, seasons: list[str], weight: float = 0.6, crit: dict | None = N
         s_bets = 0
         for idx, m in enumerate(matches):
             total += 1
+            outcome = 0 if m["h"] > m["a"] else 1 if m["h"] == m["a"] else 2
             hr, ar = table.get(m["home"]), table.get(m["away"])
             ready = hr and ar and hr["all"]["played"] >= warmup and ar["all"]["played"] >= warmup \
                 and hr["home"]["played"] and ar["away"]["played"]
-            if not ready:
-                skipped += 1
-                _add(table, m)
-                continue
-            _ranked(table)
-            prof = league_profile(list(table.values()))
             ev = _event(m, f"{season}-{idx}")
-            res = analyse(ev, {"ok": 1}, prof, lambda n: table.get(n), weight, None, crit, ht=False)
-            _add(table, m)  # maç sonucu ancak tahminden SONRA tabloya eklenir
-            if res.get("error"):
+            res_b = res_d = None
+            if ready:
+                _ranked(table)
+                prof = league_profile(list(table.values()))
+                res_b = analyse(ev, {"ok": 1}, prof, lambda n: table.get(n), weight, None, crit, ht=False)
+                if res_b.get("error"):
+                    res_b = None
+            day = m["date"].date()
+            if day not in fit_cache:
+                fit_cache.clear()
+                fit_cache[day] = dcm.fit(history, datetime(day.year, day.month, day.day))
+            f = fit_cache[day]
+            if f and f.known(m["home"]) and f.known(m["away"]):
+                lam = f.lambdas(m["home"], m["away"])
+                prof = {"home_avg": 1.5, "away_avg": 1.2}
+                res_d = analyse(ev, {"ok": 1} if ready else None, prof if ready else None,
+                                (lambda n: table.get(n)) if ready else None, weight, None, crit, ht=False,
+                                dc=(lam[0], lam[1], f.rho))
+                if res_d.get("error"):
+                    res_d = None
+            _add(table, m)          # maç sonucu ancak tahminden SONRA eklenir
+            history.append(m)
+            if res_b and res_d:     # iki model aynı maçlarda karşılaştırılır
+                _mm_add(cmp_b, res_b, m, outcome, pure=True)
+                _mm_add(cmp_d, res_d, m, outcome, pure=True)
+            res = res_d if model == "dc" else res_b
+            if not res:
                 skipped += 1
                 continue
-            outcome = 0 if m["h"] > m["a"] else 1 if m["h"] == m["a"] else 2
-            fin = res["final"]["h2h"]
-            top = max(range(3), key=lambda i: fin[i])
-            mm["n"] += 1
-            mm["ll"] -= math.log(max(fin[outcome], 1e-6))
-            mm["hit"] += int(top == outcome)
-            mm["home"] += int(outcome == 0)
-            mm["draw"] += int(outcome == 1)
-            mm["ou_hit"] += int((res["final"]["totals"][0] >= 0.5) == (m["h"] + m["a"] > 2.5))
-            pmax = fin[top]
-            band = "70+" if pmax >= .7 else "60-70" if pmax >= .6 else "50-60" if pmax >= .5 else "40-50" if pmax >= .4 else None
-            if band:
-                mm["bands"][band][0] += 1
-                mm["bands"][band][1] += int(top == outcome)
+            _mm_add(mm, res, m, outcome)
             mk = res["market"].get("h2h", {}).get("fair")
             if mk:
                 rows_ll.append((mk, res["poisson"]["h2h"], outcome))
@@ -409,11 +466,8 @@ def run(div: str, seasons: list[str], weight: float = 0.6, crit: dict | None = N
                              "actual": c[2] / c[0] if c[0] else None} for i, c in enumerate(v)] for k, v in calib.items()},
         "weights": weight_scan(rows_ll),
         "source": source, "source_name": SOURCES.get(source, source),
-        "model": {"n": mm["n"], "logloss": round(mm["ll"] / mm["n"], 4) if mm["n"] else None,
-                  "acc": mm["hit"] / mm["n"] if mm["n"] else None, "ou_acc": mm["ou_hit"] / mm["n"] if mm["n"] else None,
-                  "home_rate": mm["home"] / mm["n"] if mm["n"] else None, "draw_rate": mm["draw"] / mm["n"] if mm["n"] else None,
-                  "uniform_logloss": round(math.log(3), 4),
-                  "bands": [{"band": k, "n": v[0], "hit": v[1] / v[0] if v[0] else None} for k, v in mm["bands"].items()]},
+        "model": _mm_out(mm), "model_name": MODELS.get(model, model), "model_key": model, "warmup_season": warm,
+        "compare": {"basit": _mm_out(cmp_b), "dc": _mm_out(cmp_d)},
     }
 
 

@@ -15,11 +15,13 @@ def _pois(rnd, lam):
         k += 1
 
 
-def season_csv(seed="T1", teams=18, start=date(2024, 8, 10)):
-    rnd = random.Random(seed)
+def season_csv(seed="T1", teams=18, start=date(2024, 8, 10), results=None):
+    """seed: takım güçleri; results: sonuçların rastgeleliği (aynı lig, farklı sezon için farklı verin)."""
+    srnd = random.Random(seed)
     names = [f"Takım {chr(65 + i)}" for i in range(teams)]
-    att = {n: rnd.uniform(0.7, 1.4) for n in names}
-    dfn = {n: rnd.uniform(0.7, 1.3) for n in names}
+    att = {n: srnd.uniform(0.7, 1.4) for n in names}
+    dfn = {n: srnd.uniform(0.7, 1.3) for n in names}
+    rnd = random.Random(f"{seed}-{results}") if results is not None else srnd
     fixtures = [(h, a) for h in names for a in names if h != a]
     rnd.shuffle(fixtures)
     head = "Div,Date,HomeTeam,AwayTeam,FTHG,FTAG,FTR,HTHG,HTAG,HTR,PSH,PSD,PSA,AvgH,AvgD,AvgA,MaxH,MaxD,MaxA,P>2.5,P<2.5,Avg>2.5,Avg<2.5,Max>2.5,Max<2.5"

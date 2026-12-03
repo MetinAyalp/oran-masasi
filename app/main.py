@@ -587,7 +587,7 @@ def backtest_options():
     from . import backtest
     return {"leagues": [{"div": k, "country": c, "name": n} for k, (c, n) in backtest.DIVS.items()],
             "seasons": backtest.season_codes(6), "stakes": backtest.STAKE_SOURCES, "odds_to_div": backtest.ODDS_TO_DIV,
-            "saved": backtest.available(), "base": backtest.BASE, "sources": backtest.SOURCES,
+            "saved": backtest.available(), "base": backtest.BASE, "sources": backtest.SOURCES, "models": backtest.MODELS,
             "has_football": bool(settings()["football_key"])}
 
 
@@ -606,7 +606,8 @@ async def backtest_upload(request: Request):
 
 @app.get("/api/backtest")
 def run_backtest(div: str, seasons: str, stake: str = "avg", weight: float = 0.6, goals: bool = True,
-                 table: bool = True, form: bool = True, fs: float = 1.0, ts: float = 1.0, source: str = "fd"):
+                 table: bool = True, form: bool = True, fs: float = 1.0, ts: float = 1.0, source: str = "fd",
+                 model: str = "dc"):
     """football-data.co.uk ücretsiz CSV'leriyle test. API kredisi harcamaz. Sakatlık geçmiş veride yoktur."""
     from . import backtest
     codes = [c for c in seasons.split(",") if c][:8]
@@ -618,7 +619,8 @@ def run_backtest(div: str, seasons: str, stake: str = "avg", weight: float = 0.6
     tok = services.ALLOW_LIVE.set(True)  # kullanıcının açıkça başlattığı test; sezon başına en fazla 1 istek
     try:
         res = backtest.run(div, codes, min(1.0, max(0.0, weight)), crit,
-                           stake if stake in backtest.STAKE_SOURCES else "avg", source=source if source in backtest.SOURCES else "fd")
+                           stake if stake in backtest.STAKE_SOURCES else "avg", source=source if source in backtest.SOURCES else "fd",
+                           model=model if model in backtest.MODELS else "dc")
     finally:
         services.ALLOW_LIVE.reset(tok)
     if not res["predicted"]:

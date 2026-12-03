@@ -43,7 +43,9 @@ def test_no_lookahead(monkeypatch):
     for mm in m:
         if mm["home"] == parts[2] and mm["away"] == parts[3]:
             key = mm["home"] + mm["away"] + mm["date"].strftime("%Y-%m-%dT12:00:00Z")
-    assert key in seen and seen[key][0] == seen[key][1]
+    v = seen[key]
+    half = len(v) // 2
+    assert key in seen and half and v[:half] == v[half:]
 
 
 def test_endpoint(monkeypatch, tmp_path):
@@ -84,8 +86,22 @@ def test_api_football_source(monkeypatch, tmp_path):
                 for m in ms]
     monkeypatch.setattr(services, "_af_get", fake)
     r = backtest.run("T1", ["2324"], source="af")
-    assert calls == [{"league": 203, "season": 2023}]
+    assert {"league": 203, "season": 2023} in calls and {"league": 203, "season": 2022} in calls  # 2022 ısınma
     assert r["model"]["n"] > 200 and 0.3 < r["model"]["acc"] < 0.8
     assert all(s["n"] == 0 for s in r["strategies"])      # oran yok: kâr hesaplanmaz
+    n = len(calls)
     backtest.run("T1", ["2324"], source="af")
-    assert len(calls) == 1                                  # bitmiş sezon bir kez indirilir
+    assert len(calls) == n                                  # bitmiş sezonlar bir kez indirilir
+
+
+
+def test_dixon_coles_beats_season_average(monkeypatch):
+    """Önceki sezonu da kullanan Dixon-Coles, yalnızca sezon ortalamasına bakan modelden iyi tahmin etmeli."""
+    from datetime import date
+    monkeypatch.setattr(backtest, "fetch_csv", lambda div, season: season_csv(
+        "same-league", results=season, start=date(2000 + int(season[:2]), 8, 10)))
+    r = backtest.run("T1", ["2425"], source="fd")
+    b, d = r["compare"]["basit"], r["compare"]["dc"]
+    assert b["n"] == d["n"] > 200
+    assert d["logloss"] < b["logloss"]
+    assert r["warmup_season"] == "2324" and r["model_key"] == "dc"
