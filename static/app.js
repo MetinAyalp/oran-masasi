@@ -24,10 +24,29 @@ const MARKETS = [['1X2', 'Maç sonucu', 1], ['Alt/Üst', 'Alt/Üst', 1], ['KG', 
 const MAIN_MARKETS = new Set(['1X2', 'Alt/Üst', 'KG', 'Çifte şans', 'İlk yarı']);
 
 // ------------------------------------------------------------ yardımcılar
-function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.classList.add('on');
-  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 3200);
+function toast(msg, action, kind) {
+  const t = $('#toast');
+  t.className = 'toast on' + (kind ? ' ' + kind : '');
+  t.innerHTML = `<span>${esc(msg)}</span>` + (action ? `<button id="toastAct">${esc(action.label)}</button>` : '');
+  toast.act = action?.fn || null;
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), action ? 5000 : 3200);
 }
+function markAdded() {
+  const cur = S.coupons.find(c => c.id === S.cid), keys = new Set((cur?.items || []).map(i => i.event_id + '|' + i.code));
+  const mids = new Set((cur?.items || []).map(i => i.event_id));
+  for (const b of document.querySelectorAll('[data-add],[data-daily]')) {
+    let k = b.dataset.add;
+    if (!k && b.dataset.daily && S.daily) { const [i, j] = b.dataset.daily.split('|').map(Number); const it = S.daily.tiers[Object.keys(S.daily.tiers)[i]]?.items[j]; k = it ? it.match.id + '|' + it.pick.code : ''; }
+    const on = keys.has(k), other = !on && k && mids.has(k.split('|')[0]);
+    b.classList.toggle('added', on);
+    b.title = on ? 'Bu seçim kuponda' : other ? 'Bu maçtan kuponda başka bir seçim var' : 'Kupona ekle';
+  }
+}
+let markQ = false;
+new MutationObserver(() => { if (!markQ) { markQ = true; requestAnimationFrame(() => { markQ = false; markAdded(); }); } })
+  .observe(document.body, {childList: true, subtree: true});
+function openSlip() { S.pmode = 'slip'; renderPanel(); openPanel(); $('#toast').classList.remove('on'); }
+function bumpSlip() { const b = $('#slipBtn'); b.classList.remove('bump'); void b.offsetWidth; b.classList.add('bump'); }
 async function api(url, opt) {
   const r = await fetch(url, opt);
   let js = null; try { js = await r.json(); } catch {}
@@ -518,7 +537,7 @@ function setCoupons(js) {
 }
 async function cpCall(url, method = 'POST', body) {
   try { const js = await api(url, {method, headers: JSONH, body: body ? JSON.stringify(body) : undefined}); setCoupons(js); return js; }
-  catch (e) { toast(e.message); return null; }
+  catch (e) { toast(e.message, null, 'bad'); return null; }
 }
 async function newCoupon(name) {
   const js = await cpCall('/api/coupons', 'POST', {name: name || ''});
@@ -526,7 +545,8 @@ async function newCoupon(name) {
   return js?.created;
 }
 async function addSlip(id, code) {
-  const f = findPick(id, code); if (!f?.p) return;
+  const f = findPick(id, code);
+  if (!f?.p) { toast('Bu seçim artık listede yok; ligi yeniden yükleyip tekrar deneyin.', null, 'bad'); return; }
   let cid = S.cid;
   if (!cid) cid = await newCoupon();
   if (!cid) return;
@@ -534,7 +554,13 @@ async function addSlip(id, code) {
   const js = await cpCall(`/api/coupons/${cid}/items`, 'POST', {
     event_id: f.m.id, sport_key: f.L.league.key, league: f.L.league.name, home: f.m.home, away: f.m.away, kickoff: f.m.time,
     market: p.market, code: p.code, label: p.label, prob: p.prob, price: mine || null, fair: p.fair});
-  if (js) { const cp = S.coupons.find(c => c.id === cid); toast(`${p.label} "${cp?.name}" kuponuna eklendi`); track(f, 'kupon'); }
+  if (js) {
+    const cp = S.coupons.find(c => c.id === cid);
+    bumpSlip();
+    const visible = S.pmode === 'slip' && (innerWidth > 1280 || document.body.classList.contains('panel-open'));
+    toast(`${p.label} "${cp?.name}" kuponuna eklendi (${cp?.items.length || 1} maç)`, visible ? null : {label: 'Kuponu aç', fn: openSlip}, 'good');
+    track(f, 'kupon');
+  }
 }
 async function track(f, source) {
   const p = f.p;
@@ -871,6 +897,7 @@ function renderAll() {
 }
 
 document.addEventListener('click', async e => {
+  if (e.target.id === 'toastAct') { toast.act?.(); return; }
   const t = e.target.closest('button,[data-open]'); if (!t) return;
   const d = t.dataset;
   if (d.league) {

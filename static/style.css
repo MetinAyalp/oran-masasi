@@ -392,3 +392,13 @@ dialog::backdrop{background:#0b0d1266;backdrop-filter:blur(2px)}
 .btlinks{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 10px}
 .btlinks a{font-size:12.5px;color:var(--pri);background:var(--pri-soft);padding:4px 10px;border-radius:99px;text-decoration:none;font-weight:600}
 .upl{cursor:pointer;display:inline-flex}
+
+.toast{display:flex;align-items:center;gap:12px}
+.toast button{border:0;border-radius:7px;padding:6px 11px;font-weight:700;cursor:pointer;background:var(--pri);color:#fff}
+.toast.good{background:var(--green);color:#fff}.toast.bad{background:var(--red);color:#fff}
+.toast.good button{background:#fff;color:var(--green)}
+#slipBtn.bump{animation:bump .6s ease}
+@keyframes bump{0%{transform:scale(1)}30%{transform:scale(1.15);background:var(--green-soft);border-color:var(--green)}100%{transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){#slipBtn.bump{animation:none}}
+.add.added{background:var(--green-soft);border-color:var(--green);color:var(--green)}
+.add.added::after{content:" ✓"}
